@@ -7,10 +7,15 @@
   export let facts = [];
   export let activeFact = null;
   export let expanded = false;
+  export let hideSummary = false;
+  export let pendingCount = 0;
+  export let changesCount = 0;
   const dispatch = createEventDispatcher();
   let pending = [];
   let changes = [];
   let request = 0;
+  $: pendingCount = pending.length;
+  $: changesCount = changes.length;
   $: if (activeFact) expanded = true;
   function changedFields(change) {
     return [...new Set([...Object.keys(change.before || {}), ...Object.keys(change.after || {})])].filter(k => k !== 'id' && JSON.stringify(change.before?.[k]) !== JSON.stringify(change.after?.[k]));
@@ -45,14 +50,17 @@
   }
 </script>
 
+{#if !hideSummary || expanded}
 <details class="bg-base-300 rounded" open={expanded} on:toggle={e => expanded = e.currentTarget.open}>
+  {#if !hideSummary}
   <summary class="p-2 text-xs text-base-content/60 cursor-pointer select-none flex items-center gap-2">
     <span class="flex-1">{$t('facts.title')}</span>
     <span class="badge badge-ghost badge-sm">{$t('facts.count', {count: facts.length})}</span>
     {#if pending.length}<span class="badge badge-warning badge-sm">{$t('facts.pendingCount', {count: pending.length})}</span>{/if}
     {#if changes.length}<span class="badge badge-warning badge-outline badge-sm">{$t('facts.changeCount', {count: changes.length})}</span>{/if}
   </summary>
-  <div class="border-t border-base-content/10 p-3 space-y-3 text-sm">
+  {/if}
+  <div class="{hideSummary ? '' : 'border-t border-base-content/10'} p-3 space-y-3 text-sm">
     {#if pending.length}
       <div class="flex flex-wrap items-center gap-2 text-warning">{$t('facts.pending', {chapters: pending.join(', ')})}
         <button class="btn btn-xs" disabled={$taskRunning} on:click={retry}>{$t('facts.retry')}</button>
@@ -101,3 +109,4 @@
     {/if}
   </div>
 </details>
+{/if}

@@ -16,9 +16,12 @@ func EstimateTokensFromRunes(runes int) int {
 	return int(float64(runes) * 1.5)
 }
 
-const tokenEmitInterval = 2 * time.Second
+const (
+	tokenEmitInterval    = 2 * time.Second
+	activityEmitInterval = 600 * time.Millisecond
+)
 
-// TaskTokenUsage accumulates prompt/completion tokens for one async task.
+// TaskTokenUsage accumulates prompt/completion tokens and live activity for one async task.
 type TaskTokenUsage struct {
 	mu sync.Mutex
 
@@ -27,12 +30,25 @@ type TaskTokenUsage struct {
 	pendingPrompt       int
 	pendingCompletion   int
 
+	llmState              string
+	startedAt             time.Time
+	lastActivity          time.Time
+	callCount             int
+	currentOutputChars    int
+	currentReasoningChars int
+
 	logger   *sse.LogBroadcaster
 	lastEmit time.Time
 }
 
 func newTaskTokenUsage(logger *sse.LogBroadcaster) *TaskTokenUsage {
-	return &TaskTokenUsage{logger: logger}
+	now := time.Now()
+	return &TaskTokenUsage{
+		logger:       logger,
+		llmState:     "idle",
+		startedAt:    now,
+		lastActivity: now,
+	}
 }
 
 func WithTaskTokens(ctx context.Context, logger *sse.LogBroadcaster) (context.Context, *TaskTokenUsage) {
@@ -61,18 +77,40 @@ func (t *TaskTokenUsage) beginCall(messages []Message) {
 		return
 	}
 	t.mu.Lock()
+	now := time.Now()
 	t.pendingPrompt = EstimateTokensFromRunes(countMessageRunes(messages))
 	t.pendingCompletion = 0
+	t.callCount++
+	t.llmState = "prefill"
+	t.currentOutputChars = 0
+	t.currentReasoningChars = 0
+	t.lastActivity = now
 	t.mu.Unlock()
 	t.maybeEmit(true)
+}
+
+func (t *TaskTokenUsage) updateReasoning(deltaRunes int) {
+	if t == nil || deltaRunes <= 0 {
+		return
+	}
+	t.mu.Lock()
+	t.llmState = "reasoning"
+	t.currentReasoningChars += deltaRunes
+	t.lastActivity = time.Now()
+	t.mu.Unlock()
+	t.maybeEmit(false)
 }
 
 func (t *TaskTokenUsage) updateStreamContent(content string) {
 	if t == nil {
 		return
 	}
+	runes := utf8.RuneCountInString(content)
 	t.mu.Lock()
-	t.pendingCompletion = EstimateTokensFromRunes(utf8.RuneCountInString(content))
+	t.pendingCompletion = EstimateTokensFromRunes(runes)
+	t.llmState = "generating"
+	t.currentOutputChars = runes
+	t.lastActivity = time.Now()
 	t.mu.Unlock()
 	t.maybeEmit(false)
 }
@@ -91,6 +129,7 @@ func (t *TaskTokenUsage) finishCall(promptTokens, completionTokens int, hasUsage
 	}
 	t.pendingPrompt = 0
 	t.pendingCompletion = 0
+	t.lastActivity = time.Now()
 	t.mu.Unlock()
 	t.maybeEmit(true)
 }
@@ -104,19 +143,44 @@ func (t *TaskTokenUsage) Snapshot() (prompt, completion int) {
 	return t.committedPrompt + t.pendingPrompt, t.committedCompletion + t.pendingCompletion
 }
 
+// ActivitySnapshot returns the current live LLM call state and activity counters.
+func (t *TaskTokenUsage) ActivitySnapshot() map[string]any {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.activityPayloadLocked()
+}
+
+func (t *TaskTokenUsage) activityPayloadLocked() map[string]any {
+	return map[string]any{
+		"llm_state":         t.llmState,
+		"started_at_ms":     t.startedAt.UnixMilli(),
+		"last_activity_ms":  t.lastActivity.UnixMilli(),
+		"call_count":        t.callCount,
+		"output_chars":      t.currentOutputChars,
+		"reasoning_chars":   t.currentReasoningChars,
+		"prompt_tokens":     t.committedPrompt + t.pendingPrompt,
+		"completion_tokens": t.committedCompletion + t.pendingCompletion,
+	}
+}
+
 func (t *TaskTokenUsage) maybeEmit(force bool) {
 	if t == nil || t.logger == nil {
 		return
 	}
 	t.mu.Lock()
 	now := time.Now()
-	if !force && !t.lastEmit.IsZero() && now.Sub(t.lastEmit) < tokenEmitInterval {
+	if !force && !t.lastEmit.IsZero() && now.Sub(t.lastEmit) < activityEmitInterval {
 		t.mu.Unlock()
 		return
 	}
 	prompt := t.committedPrompt + t.pendingPrompt
 	completion := t.committedCompletion + t.pendingCompletion
+	activity := t.activityPayloadLocked()
 	t.lastEmit = now
 	t.mu.Unlock()
 	t.logger.TokenUsage(prompt, completion)
+	t.logger.Emit("task_activity", activity)
 }

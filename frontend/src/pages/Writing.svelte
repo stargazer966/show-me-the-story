@@ -1,13 +1,23 @@
 <script>
+ import ChapterActions from "../components/ChapterActions.svelte";
   import { onMount, tick } from 'svelte';
   import { api, apiFetch } from '../lib/api.js';
   import { config, progress, taskRunning, streamingContent, streamingChapterIdx, selectedChapter, autoConfirm, addToast, confirmModal } from '../lib/stores.js';
   import { navigate } from '../lib/router.js';
   import { t } from '../lib/i18n/index.js';
   import { countProseUnits } from '../lib/proseUnits.js';
-  import TaskTokenBadge from '../components/TaskTokenBadge.svelte';
+  import TaskStatus from '../components/TaskStatus.svelte';
   import KnowledgePanel from '../components/KnowledgePanel.svelte';
   import { settings } from '../lib/stores.js';
+  let activeChip = null;
+  let toolsMenuOpen = false;
+  let pendingFactCount = 0;
+  let pendingChangeCount = 0;
+  function toggleChip(chip) {
+    activeChip = activeChip === chip ? null : chip;
+    knowledgeExpanded = activeChip === 'facts';
+  }
+  $: if (knowledgeExpanded && activeChip !== 'facts') activeChip = 'facts';
   let showKnowledge = false;
   let knowledgeName = '', knowledgeDescription = '', knowledgeTags = '';
   let selectedSettings = [];
@@ -70,6 +80,11 @@
   const OUTLINE_FOCUS_KEY = 'showmethestory.outlineFocusChapter';
 
   onMount(async () => {
+    // Refresh after entering Writing, including when navigation happened during outline adoption.
+    const before = $progress;
+    api('GET', '/api/progress').then(value => {
+      if ($progress === before) progress.set(value);
+    }).catch(() => {});
     try {
       const res = await api('GET', '/api/autoconfirm');
       autoConfirm.set(!!res.enabled);
@@ -93,7 +108,7 @@
   }
 
   $: p = $progress;
-  $: inWriting = p?.phase === 'writing';
+  $: inWriting = p?.phase === 'writing' || chapters.some(c => !c.inherited && !!c.outline?.trim());
   $: chapters = p?.chapters || [];
   $: projectChapters = chapters.filter(c => !c.inherited);
   $: total = projectChapters.length;
@@ -101,19 +116,18 @@
   $: pct = total > 0 ? Math.round(accepted / total * 100) : 0;
   $: currentIdx = p?.current_chapter_index ?? 0;
 
-  // 默认选中当前章节
-  $: if (inWriting && ($selectedChapter < 0 || $selectedChapter >= chapters.length)) {
-    selectedChapter.set(Math.min(currentIdx, chapters.length - 1));
-  }
+  $: chapterIndex = $selectedChapter >= 0 && $selectedChapter < chapters.length
+    ? $selectedChapter
+    : Math.max(0, Math.min(currentIdx, chapters.length - 1));
 
   // 自动确认模式下，自动跟随正在生成的章节
   $: if ($autoConfirm && $streamingChapterIdx >= 0 && $streamingChapterIdx < chapters.length && $streamingChapterIdx !== $selectedChapter) {
     selectedChapter.set($streamingChapterIdx);
   }
 
-  $: ch = $selectedChapter >= 0 && $selectedChapter < chapters.length ? chapters[$selectedChapter] : null;
-  $: isCurrent = ch && currentIdx === $selectedChapter;
-  $: isStreamingThis = $streamingChapterIdx === $selectedChapter && $streamingContent;
+  $: ch = chapters[chapterIndex] || null;
+  $: isCurrent = ch && currentIdx === chapterIndex;
+  $: isStreamingThis = $streamingChapterIdx === chapterIndex && $streamingContent;
 
   // /api/progress 不携带正文，选中章节的正文按需拉取，content_rev 变化时刷新
   let chapterContent = '';
@@ -226,6 +240,9 @@
 
   // 流式期间 $streamingContent 只含尾部窗口（性能保护），全文在生成结束后按需拉取
   $: displayContent = isStreamingThis ? $streamingContent : chapterContent;
+  $: targetWords=(strictCount ? $config?.story?.target_words_per_chapter : $progress?.story_config_snapshot?.target_words_per_chapter) || $config?.story?.target_words_per_chapter || 2500;
+  $: strictCount=$config?.language==='en' && $config?.skill_config?.enabled_skills?.['english-word-count-control'];
+  $: margin=Math.floor(targetWords*($config?.story?.word_tolerance||10)/100);
   $: chapterWordCount = ch?.word_count || (chapterContent ? countProseUnits(chapterContent) : 0);
   $: showTaskTokens = $taskRunning && isCurrent;
   $: totalWords = chapters.reduce((sum, c) => sum + (c.word_count || 0), 0);
@@ -362,6 +379,9 @@
     if (savingKnowledge) return;
     selectedSettings = [];
     showKnowledge = false;
+    activeChip = null;
+    knowledgeExpanded = false;
+    toolsMenuOpen = false;
     selectedChapter.set(i);
     maybeLoadContent(chapters[i]);
     showRevise = false;
@@ -370,24 +390,26 @@
     cancelBlockOps();
   }
 
-  async function doGenerate() {
+  let showFacts = localStorage.getItem('writing-show-facts') !== 'false';
+  let generationBusy = false;
+  async function doGenerate(mode = 'rewrite') {
+    const num = ch.num;
+    generationBusy = true;
     try {
-      await api('POST', '/api/chapter/generate');
-      addToast($t('writing.toasts.generateStarted', { num: ch?.num }), 'info');
-    } catch (e) { addToast(e.message, 'error'); }
+      if(mode==='rewrite' && $autoConfirm && isCurrent && !hasContent && ch.status==='pending'){
+        await api('POST','/api/chapter/generate');
+        return;
+      }
+      progress.set(await api('POST','/api/writing/generate/'+num+'?mode='+mode));
+    } catch(e) { addToast(e.message,'error'); }
+    finally { generationBusy=false; }
   }
-
   async function doConfirm() {
     try {
-      await api('POST', '/api/chapter/confirm');
-      progress.set(await api('GET', '/api/progress'));
-      addToast($t('writing.toasts.confirmed', { num: ch?.num }), 'success');
-      // 跳到下一章
-      const next = await api('GET', '/api/progress');
-      if (next.current_chapter_index < (next.chapters || []).length) {
-        selectedChapter.set(next.current_chapter_index);
-      }
-    } catch (e) { addToast(e.message, 'error'); }
+      const num=ch.num;
+      progress.set(await api('POST','/api/writing/confirm/'+num));
+      addToast($t('writing.toasts.confirmed',{num}),'success');
+    } catch(e) { addToast(e.message,'error'); }
   }
 
   async function doRevise(confirmed = false) {
@@ -457,8 +479,8 @@
     } catch (e) { addToast(e.message, 'error'); }
   }
 
-  function prevChapter() { if ($selectedChapter > 0) selectChapter($selectedChapter - 1); }
-  function nextChapter() { if ($selectedChapter < chapters.length - 1) selectChapter($selectedChapter + 1); }
+  function prevChapter() { if (chapterIndex > 0) selectChapter(chapterIndex - 1); }
+  function nextChapter() { if (chapterIndex < chapters.length - 1) selectChapter(chapterIndex + 1); }
 
   function smoothTransitions() {
     confirmModal.set({
@@ -488,43 +510,19 @@
   }
 </script>
 
-{#if !inWriting}
-  <div class="text-center py-16 text-base-content/65">
-    <div class="text-5xl mb-4"></div>
-    <p class="text-base mb-1">{$t('writing.notReady.title')}</p>
-    <p class="text-sm text-base-content/65 mb-6">{$t('writing.notReady.hint')}</p>
-    <button class="btn btn-primary btn-sm" on:click={() => window.location.hash = '#outline'}>{$t('writing.notReady.goto')}</button>
+{#if !inWriting || chapters.length === 0}
+  <div class="card bg-base-200 max-w-lg mx-auto mt-10">
+    <div class="card-body items-center text-center py-10 gap-2">
+      <h2 class="text-lg font-semibold">{$t(chapters.length === 0 && inWriting ? 'writing.emptyChapters.title' : 'writing.notReady.title')}</h2>
+      <p class="text-sm text-base-content/65 mb-2">{$t(chapters.length === 0 && inWriting ? 'writing.emptyChapters.hint' : 'writing.notReady.hint')}</p>
+      <button class="btn btn-primary btn-sm" on:click={() => navigate('outline')}>{$t('writing.emptyChapters.cta')}</button>
+    </div>
   </div>
 {:else}
   <div class="space-y-4">
     {#if p.book_status !== 'completed' && (p.outline_batches || []).some(b => b.planned_final && chapters.find(c => c.num === b.end_ch)?.status === 'accepted')}
       <p class="alert alert-info">{$t('ending.completeHint')}</p>
     {/if}
-
-    <!-- 进度 -->
-    <div class="card bg-base-200">
-      <div class="card-body p-4 gap-2">
-        <div class="flex items-center gap-3">
-          <h2 class="card-title text-base flex-1">{$t('writing.progress.title')}</h2>
-          <label class="flex items-center gap-1.5 cursor-pointer" title={$t('writing.progress.autoConfirmTip')}>
-            <input type="checkbox" class="toggle toggle-xs toggle-success" checked={$autoConfirm} on:change={toggleAutoConfirm} />
-            <span class="text-xs text-base-content/60">{$t('writing.progress.autoConfirm')}</span>
-          </label>
-          <span class="text-xs text-base-content/65">{$t('writing.progress.totalWords', { n: totalWords.toLocaleString() })}</span>
-          {#if accepted >= 2}
-            <button class="btn btn-outline btn-xs" on:click={smoothTransitions} disabled={$taskRunning} title={$t('writing.btn.smoothTransitions.tip')}>{$t('writing.btn.smoothTransitions')}</button>
-          {/if}
-          <button class="btn btn-outline btn-xs" on:click={exportBook}>{$t('writing.btn.exportTxt')}</button>
-			{#if p.book_status === 'completed'}
-				<button class="btn btn-warning btn-xs" on:click={() => setBookCompleted(false)} disabled={$taskRunning}>{$t('writing.book.resume')}</button>
-			{:else}
-				<button class="btn btn-success btn-xs" on:click={() => setBookCompleted(true)} disabled={$taskRunning}>{$t('writing.book.complete')}</button>
-			{/if}
-        </div>
-        <progress class="progress progress-primary w-full" value={pct} max="100"></progress>
-        <div class="text-sm text-base-content/65">{$t('writing.progress.acceptedSummary', { pct, accepted, total })}</div>
-      </div>
-    </div>
 
     {#if writingConflict}
       <div class="card bg-error/10 border border-error/30 ">
@@ -563,7 +561,7 @@
           <h3 class="font-semibold text-warning">{$t('writing.orphan.title')}</h3>
           <p class="text-sm text-base-content/70">{$t('writing.orphan.hint')}</p>
           <div class="flex flex-wrap gap-2">
-            <button class="btn btn-primary btn-xs" disabled={$taskRunning} on:click={doGenerate}>{$t('writing.orphan.retry')}</button>
+            <button class="btn btn-primary btn-xs" disabled={$taskRunning} on:click={()=>doGenerate()}>{$t('writing.orphan.retry')}</button>
             <button class="btn btn-outline btn-xs" disabled={$taskRunning} on:click={() => resolveWritingConflict('force_review')}>{$t('writing.orphan.forceReview')}</button>
             <button class="btn btn-warning btn-xs" disabled={$taskRunning} on:click={gotoOutlineForConflict}>{$t('writing.conflict.gotoOutline')}</button>
             <button class="btn btn-warning btn-xs" disabled={$taskRunning} on:click={gotoForeshadows}>{$t('writing.conflict.gotoForeshadows')}</button>
@@ -572,47 +570,14 @@
       </div>
     {/if}
 
-    {#if foreshadows.length > 0}
-      <div class="card bg-base-200">
-        <div class="card-body p-4 gap-2">
-          <div class="flex items-center justify-between gap-2">
-            <h3 class="font-medium text-sm">{$t('writing.fs.title')}</h3>
-            <button class="btn btn-outline btn-xs" on:click={() => window.location.hash = '#foreshadows'}>{$t('writing.fs.goto')}</button>
-          </div>
-          <div class="flex flex-wrap gap-2 text-xs">
-            <span class="badge badge-ghost">{$t('writing.fs.total', { n: foreshadows.length })}</span>
-            <span class="badge badge-info badge-outline">{$t('writing.fs.active', { n: fsActive.length })}</span>
-            {#if fsOverdue.length > 0}
-              <span class="badge badge-error">{$t('writing.fs.overdue', { n: fsOverdue.length })}</span>
-            {/if}
-            {#if fsNearTarget.length > 0}
-              <span class="badge badge-warning badge-outline">{$t('writing.fs.nearTarget', { n: fsNearTarget.length })}</span>
-            {/if}
-          </div>
-          {#if fsOverdue.length > 0}
-            <p class="text-xs text-warning">{$t('writing.fs.overdueDetail', { names: fsOverdue.map(f => `#${f.id} ${f.name}`).join(', ') })}</p>
-          {:else if fsNearTarget.length > 0}
-            <p class="text-xs text-base-content/65">{$t('writing.fs.nearDetail', { names: fsNearTarget.map(f => f.name).join(', ') })}</p>
-          {/if}
-        </div>
-      </div>
-    {:else}
-      <div class="card bg-base-200">
-        <div class="card-body p-4 flex items-center justify-between gap-2">
-          <p class="text-sm text-base-content/65">{$t('writing.fs.none')}</p>
-          <button class="btn btn-outline btn-xs" on:click={() => window.location.hash = '#foreshadows'}>{$t('writing.fs.setup')}</button>
-        </div>
-      </div>
-    {/if}
-
     <!-- 章节区 -->
-    <div class="writing-grid grid grid-cols-[345px_minmax(0,1fr)] gap-3" style="min-height:400px">
+    <div class="writing-grid grid grid-cols-1 md:grid-cols-[minmax(10rem,13rem)_minmax(0,1fr)] gap-3 items-start">
       <!-- 章节列表 -->
-      <div class="card bg-base-200  overflow-y-auto max-h-[calc(100vh-280px)]">
-        <ul class="menu menu-sm p-0 w-full">
+      <div class="card bg-base-200 md:sticky md:top-0 max-h-48 md:max-h-[calc(100vh-6rem)] overflow-y-auto">
+        <ul class="menu menu-sm p-1 w-full">
           {#each chapters as c, i}
             <li>
-              <button class="flex gap-2 items-center {$selectedChapter === i ? 'active' : ''}" on:click={() => selectChapter(i)}>
+              <button class="flex gap-2 items-center {chapterIndex === i ? 'active' : ''}" title={c.title} on:click={() => selectChapter(i)}>
                 <span class="w-2 h-2 rounded-full shrink-0 {statusMeta[c.status]?.dot || ''}"></span>
                 <span class="text-base-content/65 w-6 shrink-0 text-right">{c.num}</span>
                 <span class="flex-1 text-left truncate text-sm">{c.title}</span>
@@ -629,32 +594,160 @@
       <div class="min-w-0">
         {#if ch}
           <div class="card bg-base-200">
-            <div class="card-body p-4 gap-2">
-              <div class="flex items-center gap-2 flex-wrap">
-                <h2 class="card-title text-base flex-1 min-w-0">{$t('writing.chapter.title', { num: ch.num, title: ch.title })}</h2>
-                <span class="badge badge-sm {statusMeta[ch.status]?.cls || 'badge-ghost'}">{statusMeta[ch.status]?.label || ch.status}</span>
-                {#if showTaskTokens}
-                  <TaskTokenBadge className="text-xs text-base-content/65 font-mono" />
-                {:else if chapterWordCount > 0}
-                  <span class="text-xs text-base-content/65">{$t('writing.chapter.words', { n: chapterWordCount.toLocaleString() })}</span>
+            <!-- Sticky chapter action bar -->
+            <div class="sticky -top-3 sm:-top-5 z-10 bg-base-200 border-b border-base-content/10 px-4 py-2.5 rounded-t-box space-y-1.5">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div class="flex items-center gap-2 flex-wrap min-w-0">
+                  <h2 class="card-title chapter-heading">{ch.title===`Chapter ${ch.num}`||ch.title===`第${ch.num}章` ? ch.title : $t('writing.chapter.title', {num:ch.num,title:ch.title})}</h2>
+                  <span class="badge badge-sm {statusMeta[ch.status]?.cls || 'badge-ghost'}">{statusMeta[ch.status]?.label || ch.status}</span>
+                  {#if chapterWordCount > 0}
+                    <span class="text-xs text-base-content/65">{$t('writing.chapter.words', { n: chapterWordCount.toLocaleString() })} / {targetWords} {#if strictCount}· {$t(chapterWordCount>=targetWords-margin && chapterWordCount<=targetWords+margin?'wf.inRange':'wf.outRange')}{/if}</span>
+                  {/if}
+                </div>
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <div class="join">
+                    <button class="btn btn-ghost btn-xs join-item" on:click={prevChapter} disabled={chapterIndex <= 0}>{$t('writing.btn.prev')}</button>
+                    <button class="btn btn-ghost btn-xs join-item" on:click={nextChapter} disabled={chapterIndex >= chapters.length - 1}>{$t('writing.btn.next')}</button>
+                  </div>
+                  <ChapterActions {ch}/>
+                  <div class="relative">
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-xs"
+                      aria-expanded={toolsMenuOpen}
+                      on:click={() => toolsMenuOpen = !toolsMenuOpen}
+                    >
+                      {$t('writing.tools.menu')} ▾
+                    </button>
+                    {#if toolsMenuOpen}
+                      <div class="absolute right-0 top-full mt-1 z-30 w-80 max-w-[90vw] rounded-lg border border-base-content/15 bg-base-100 p-3 space-y-2.5 text-xs">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="font-semibold text-sm">{$t('writing.progress.title')}</span>
+                          <span class="text-base-content/65">{$t('writing.progress.totalWords', { n: totalWords.toLocaleString() })}</span>
+                        </div>
+                        <progress class="progress progress-primary w-full" value={pct} max="100"></progress>
+                        <div class="text-base-content/65">{$t('writing.progress.acceptedSummary', { pct, accepted, total })}</div>
+                        <label class="flex items-center justify-between gap-2 cursor-pointer py-1 border-t border-base-content/10" title={$t('writing.progress.autoConfirmTip')}>
+                          <span>{$t('writing.progress.autoConfirm')}</span>
+                          <input type="checkbox" class="toggle toggle-xs toggle-success" checked={$autoConfirm} on:change={toggleAutoConfirm} />
+                        </label>
+                        <div class="flex flex-wrap gap-1.5 pt-1 border-t border-base-content/10">
+                          {#if accepted >= 2}
+                            <button class="btn btn-outline btn-xs" on:click={() => { toolsMenuOpen = false; smoothTransitions(); }} disabled={$taskRunning} title={$t('writing.btn.smoothTransitions.tip')}>{$t('writing.btn.smoothTransitions')}</button>
+                          {/if}
+                          <button class="btn btn-outline btn-xs" on:click={() => { toolsMenuOpen = false; exportBook(); }}>{$t('writing.btn.exportTxt')}</button>
+                          {#if p.book_status === 'completed'}
+                            <button class="btn btn-warning btn-xs" on:click={() => { toolsMenuOpen = false; setBookCompleted(false); }} disabled={$taskRunning}>{$t('writing.book.resume')}</button>
+                          {:else}
+                            <button class="btn btn-success btn-xs" on:click={() => { toolsMenuOpen = false; setBookCompleted(true); }} disabled={$taskRunning}>{$t('writing.book.complete')}</button>
+                          {/if}
+                        </div>
+                        <div class="border-t border-base-content/10 pt-2 space-y-1.5">
+                          <div class="flex items-center justify-between gap-2">
+                            <span class="font-medium">{$t('writing.fs.title')}</span>
+                            <button class="btn btn-ghost btn-xs" on:click={() => { toolsMenuOpen = false; navigate('foreshadows'); }}>{$t('writing.fs.goto')}</button>
+                          </div>
+                          {#if foreshadows.length > 0}
+                            <div class="flex flex-wrap gap-1">
+                              <span class="badge badge-ghost badge-xs">{$t('writing.fs.total', { n: foreshadows.length })}</span>
+                              <span class="badge badge-info badge-outline badge-xs">{$t('writing.fs.active', { n: fsActive.length })}</span>
+                              {#if fsOverdue.length > 0}<span class="badge badge-error badge-xs">{$t('writing.fs.overdue', { n: fsOverdue.length })}</span>{/if}
+                              {#if fsNearTarget.length > 0}<span class="badge badge-warning badge-outline badge-xs">{$t('writing.fs.nearTarget', { n: fsNearTarget.length })}</span>{/if}
+                            </div>
+                          {:else}
+                            <p class="text-base-content/65">{$t('writing.fs.none')}</p>
+                          {/if}
+                        </div>
+                      </div>
+                    {/if}
+                  </div>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-1.5">
+                {#if !ch.inherited}
+                  {#if !hasContent}
+                    <button class="btn btn-primary btn-xs" disabled={$taskRunning||generationBusy||ch.status==='writing'||!ch.outline?.trim()} on:click={()=>doGenerate()}>{$t('flow.generate')}</button>
+                    {#if !ch.outline?.trim()}<small class="text-xs text-base-content/65">{$t('flow.needOutline')}</small>{/if}
+                  {:else if ch.desk_earlier_prose}
+                    <button class="btn btn-primary btn-xs" disabled={$taskRunning||generationBusy} on:click={()=>doGenerate('update')}>{$t('flow.updateProse')}</button>
+                    <small class="text-xs text-warning">{$t('flow.outlineChanged')}</small>
+                  {:else}
+                    <button class="btn btn-outline btn-xs" disabled={$taskRunning||generationBusy||ch.status==='writing'||!ch.outline?.trim()} on:click={()=>doGenerate()}>{$t('flow.rewriteProse')}</button>
+                  {/if}
+                {/if}
+                {#if ch.status === 'review' && !ch.inherited}
+                  <button class="btn btn-success btn-xs" on:click={doConfirm} disabled={$taskRunning}>{$t('writing.btn.confirm')}</button>
+                {/if}
+                {#if hasContent && ch.status !== 'writing'}
+                  <button class="btn btn-xs" class:btn-primary={showRevise} class:btn-outline={!showRevise} on:click={() => showRevise = !showRevise} disabled={$taskRunning}>{$t('writing.btn.revise')}</button>
+                  <button class="btn btn-outline btn-xs" on:click={() => { showKnowledge = !showKnowledge; showRevise = true; if (!showKnowledge) selectedSettings = []; }} disabled={$taskRunning || savingKnowledge}>{$t('writing.knowledge.title')}</button>
+                  {#if hasPolishSkills}
+                    <button class="btn btn-outline btn-xs" on:click={doPolish} disabled={$taskRunning} title={$t('writing.btn.polish.tip')}>{$t('writing.btn.polish')}</button>
+                  {/if}
+                  <button class="btn btn-outline btn-xs" on:click={copyContent}>{$t('writing.btn.copy')}</button>
+                {/if}
+                {#if !ch.inherited}
+                  <label class="label cursor-pointer gap-1.5 text-xs ml-auto py-0">
+                    <input type="checkbox" class="checkbox checkbox-xs" bind:checked={showFacts} on:change={e=>localStorage.setItem('writing-show-facts',String(e.target.checked))}/>
+                    <span>{$t('flow.factLabels')}</span>
+                  </label>
                 {/if}
               </div>
 
-              <KnowledgePanel chapterNum={ch.num} bind:facts bind:activeFact bind:expanded={knowledgeExpanded} on:jump={e => jumpToFact(e.detail)} />
-              {#if returnRef}<button class="btn btn-outline btn-xs self-start" on:click={() => jumpToFact(returnRef, true)}>{$t('facts.return')}</button>{/if}
-
-              {#if ch.outline}
-                <details class="bg-base-300 rounded">
-                  <summary class="p-2 text-xs text-base-content/65 cursor-pointer select-none">{$t('writing.chapter.outline')}</summary>
-                  <div class="px-2 pb-2 text-sm text-base-content/70">{ch.outline}</div>
-                </details>
+              {#if $taskRunning && (isCurrent || generationBusy)}
+                <TaskStatus compact={false} />
+              {:else if generationBusy}
+                <p role="status" class="text-xs text-base-content/70">{$t('desk.working')}</p>
               {/if}
+            </div>
 
-              {#if ch.summary}
-                <details class="bg-base-300 rounded">
-                  <summary class="p-2 text-xs text-base-content/65 cursor-pointer select-none">{$t('writing.chapter.summary')}</summary>
-                  <div class="px-2 pb-2 text-sm text-base-content/70 whitespace-pre-wrap">{ch.summary}</div>
-                </details>
+            <div class="card-body p-4 gap-3">
+              <!-- Compact context chips -->
+              <div class="flex flex-wrap items-center gap-1.5">
+                {#if ch.writing_guidance}
+                  <button type="button" class="btn btn-xs" class:btn-primary={activeChip === 'instructions'} class:btn-outline={activeChip !== 'instructions'} on:click={() => toggleChip('instructions')}>
+                    {$t('writing.chips.instructions')} · v{ch.desk_version}
+                  </button>
+                {/if}
+                <button type="button" class="btn btn-xs" class:btn-primary={activeChip === 'facts'} class:btn-outline={activeChip !== 'facts'} on:click={() => toggleChip('facts')}>
+                  {$t('writing.chips.facts', { n: facts.length })}
+                  {#if pendingFactCount || pendingChangeCount}<span class="badge badge-warning badge-xs">{pendingFactCount + pendingChangeCount}</span>{/if}
+                </button>
+                {#if ch.outline}
+                  <button type="button" class="btn btn-xs" class:btn-primary={activeChip === 'outline'} class:btn-outline={activeChip !== 'outline'} on:click={() => toggleChip('outline')}>
+                    {$t('writing.chips.outline')}
+                  </button>
+                {/if}
+                {#if ch.summary}
+                  <button type="button" class="btn btn-xs" class:btn-primary={activeChip === 'summary'} class:btn-outline={activeChip !== 'summary'} on:click={() => toggleChip('summary')}>
+                    {$t('writing.chips.summary')}
+                  </button>
+                {/if}
+                {#if returnRef}
+                  <button class="btn btn-outline btn-xs ml-auto" on:click={() => jumpToFact(returnRef, true)}>{$t('facts.return')}</button>
+                {/if}
+              </div>
+
+              <KnowledgePanel chapterNum={ch.num} hideSummary={true} bind:facts bind:activeFact bind:expanded={knowledgeExpanded} bind:pendingCount={pendingFactCount} bind:changesCount={pendingChangeCount} on:jump={e => jumpToFact(e.detail)} />
+
+              {#if activeChip === 'instructions' && ch.writing_guidance}
+                <div class="bg-base-300 rounded-lg p-3 text-sm space-y-2">
+                  {#if ch.writing_guidance.chapter_remarks}<p class="whitespace-pre-wrap break-words">{ch.writing_guidance.chapter_remarks}</p>{/if}
+                  {#each ch.writing_guidance.beats as beat}
+                    {#if beat.writing_instruction||beat.author_remark}
+                      <div class="border-t border-base-content/15 pt-2">
+                        <strong>{$t('desk.beat')} {beat.beat}</strong>
+                        {#if beat.writing_instruction}<p class="whitespace-pre-wrap break-words">{beat.writing_instruction}</p>{/if}
+                        {#if beat.author_remark}<p class="whitespace-pre-wrap break-words text-sm"><strong>{$t('desk.authorRemark')}</strong> {beat.author_remark}</p>{/if}
+                      </div>
+                    {/if}
+                  {/each}
+                </div>
+              {:else if activeChip === 'outline' && ch.outline}
+                <div class="bg-base-300 rounded-lg p-3 text-sm text-base-content/80 whitespace-pre-wrap">{ch.outline}</div>
+              {:else if activeChip === 'summary' && ch.summary}
+                <div class="bg-base-300 rounded-lg p-3 text-sm text-base-content/80 whitespace-pre-wrap">{ch.summary}</div>
               {/if}
 
               {#if displayContent}
@@ -665,17 +758,27 @@
                   </div>
                 {/if}
                 <!-- svelte-ignore a11y-no-static-element-interactions -->
-                <div bind:this={contentEl} class="bg-base-300 rounded-lg p-4 text-[15px] chapter-content reading-area max-h-[calc(100vh-420px)] min-h-[200px] overflow-y-auto"
+                <div bind:this={contentEl} class="bg-base-300 rounded-lg p-4 sm:p-5 text-[15px] chapter-content reading-area min-h-[200px]"
                      on:mouseup={checkContentSelection}
                      on:scroll={hideQuotePopover}>
                   {#if isStreamingThis}
-                    {displayContent}
-                    <span class="inline-block w-2 h-4 bg-primary/70 animate-pulse ml-0.5 align-text-bottom"></span>
+                    <div class="whitespace-pre-wrap">{displayContent}<span class="inline-block w-2 h-4 bg-primary/70 animate-pulse ml-0.5 align-text-bottom"></span></div>
                   {:else if chapterBlocks.length > 0}
-                    <div class="space-y-3">
-                      {#each chapterBlocks as b (b.id)}
-                        <div id={'story-block-' + b.id} class="relative rounded -mx-2 px-2 py-1 cursor-pointer transition-colors hover:bg-base-100/40 {highlightedBlock === b.id || activeFact?.references?.some(r => !r.stale && r.chapter === ch.num && r.block_id === b.id) ? 'bg-info/20' : selectedBlockId === b.id ? 'bg-primary/10' : ''}" role="button" tabindex="0" aria-pressed={selectedBlockId===b.id} on:click={() => selectBlock(b.id)} on:keydown={(e) => { if (e.currentTarget === e.target && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); selectBlock(b.id); } }}>
-                          {#if blockFacts(b.id).length}<div class="flex flex-wrap gap-1 mb-2">{#each blockFacts(b.id) as fact}<button class="badge badge-warning badge-sm cursor-pointer" on:click|stopPropagation={() => { activeFact = fact; highlightedBlock = b.id; knowledgeExpanded = true; }}>{$t('facts.marker')} #{fact.id}</button>{/each}</div>{/if}
+                    <div class="space-y-2.5">
+                      {#each chapterBlocks as b, blockIndex (b.id)}
+                        <div
+                          id={'story-block-' + b.id}
+                          class="relative rounded -mx-2 px-2 py-1 cursor-pointer transition-colors hover:bg-base-100/40 {highlightedBlock === b.id || activeFact?.references?.some(r => !r.stale && r.chapter === ch.num && r.block_id === b.id) ? 'bg-info/20' : selectedBlockId === b.id ? 'bg-primary/10' : ''}"
+                          role="button"
+                          tabindex="0"
+                          title={$t('writing.block.dblClickTip')}
+                          aria-pressed={selectedBlockId===b.id}
+                          on:click={() => selectBlock(b.id)}
+                          on:dblclick={() => { if (!$taskRunning) startBlockEdit(b); }}
+                          on:keydown={(e) => { if (e.currentTarget === e.target && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); selectBlock(b.id); } }}
+                        >
+                          {#if showRevise}<small class="block text-base-content/65 mb-0.5">{$t('flow.revisionBlock',{n:blockIndex+1,words:countProseUnits(b.text)})}</small>{/if}
+                          {#if showFacts && blockFacts(b.id).length}<div class="flex flex-wrap gap-1 mb-1.5">{#each blockFacts(b.id) as fact}<button class="badge badge-warning badge-sm cursor-pointer" on:click|stopPropagation={() => { activeFact = fact; highlightedBlock = b.id; knowledgeExpanded = true; activeChip = 'facts'; }}>{$t('facts.marker')} #{fact.id}</button>{/each}</div>{/if}
                           {#if editingBlockId === b.id}
                             <textarea class="textarea textarea-sm w-full text-[15px] leading-relaxed" rows={Math.max(3, Math.ceil(b.text.length / 40))} bind:value={editingText} disabled={$taskRunning}></textarea>
                             <div class="flex gap-2 justify-end mt-1">
@@ -683,11 +786,18 @@
                               <button class="btn btn-primary btn-xs" on:click={saveBlockEdit} disabled={$taskRunning || !editingText.trim()}>{$t('common.save')}</button>
                             </div>
                           {:else}
+                            {#if selectedBlockId === b.id}
+                              <div class="flex flex-wrap gap-1 mb-1.5 bg-base-200 border border-base-content/15 rounded px-1.5 py-1 w-fit">
+                                <button class="btn btn-outline btn-xs" disabled={$taskRunning} on:click|stopPropagation={() => startBlockEdit(b)}>{$t('writing.block.edit')}</button>
+                                <button class="btn btn-outline btn-xs" disabled={$taskRunning} on:click|stopPropagation={() => startBlockRevise(b)}>{$t('writing.block.revise')}</button>
+                                <button class="btn btn-outline btn-xs" disabled={$taskRunning} on:click|stopPropagation={() => startBlockInsert(b.id)}>{$t('writing.block.insertAfter')}</button>
+                                <button class="btn btn-error btn-outline btn-xs" disabled={$taskRunning} on:click|stopPropagation={() => deleteBlock(b)}>{$t('writing.block.delete')}</button>
+                              </div>
+                            {/if}
                             <div class="whitespace-pre-wrap {b.type === 'scene_break' ? 'text-center text-base-content/65' : ''}">{b.text}</div>
-                            {#if selectedBlockId === b.id}<div class="absolute right-1 top-1 flex gap-1 bg-base-200 border border-base-content/20 rounded px-1 py-0.5"><button class="btn btn-outline btn-xs" disabled={$taskRunning} on:click|stopPropagation={() => startBlockEdit(b)}>{$t('writing.block.edit')}</button><button class="btn btn-outline btn-xs" disabled={$taskRunning} on:click|stopPropagation={() => startBlockRevise(b)}>{$t('writing.block.revise')}</button><button class="btn btn-outline btn-xs" disabled={$taskRunning} on:click|stopPropagation={() => startBlockInsert(b.id)}>{$t('writing.block.insertAfter')}</button><button class="btn btn-error btn-outline btn-xs" disabled={$taskRunning} on:click|stopPropagation={() => deleteBlock(b)}>{$t('writing.block.delete')}</button></div>{/if}
                           {/if}
                           {#if revisingBlockId === b.id}
-                            <div class="bg-base-100 rounded p-2 mt-1 space-y-1">
+                            <div class="bg-base-100 rounded p-2 mt-1.5 space-y-1">
                               <textarea class="textarea textarea-sm w-full h-16 text-sm" bind:value={blockFeedback} placeholder={$t('writing.block.revisePlaceholder')} disabled={$taskRunning}></textarea>
                               <div class="flex gap-2 justify-end">
                                 <button class="btn btn-ghost btn-xs" on:click={cancelBlockOps}>{$t('common.cancel')}</button>
@@ -696,7 +806,7 @@
                             </div>
                           {/if}
                           {#if insertAfterId === b.id}
-                            <div class="bg-base-100 rounded p-2 mt-1 space-y-1">
+                            <div class="bg-base-100 rounded p-2 mt-1.5 space-y-1">
                               <textarea class="textarea textarea-sm w-full h-16 text-sm" bind:value={insertText} placeholder={$t('writing.block.insertPlaceholder')} disabled={$taskRunning}></textarea>
                               <div class="flex gap-2 justify-end">
                                 <button class="btn btn-ghost btn-xs" on:click={cancelBlockOps}>{$t('common.cancel')}</button>
@@ -708,7 +818,7 @@
                       {/each}
                     </div>
                   {:else}
-                    {displayContent}
+                    <div class="whitespace-pre-wrap">{displayContent}</div>
                   {/if}
                 </div>
                 {#if quotePopover}
@@ -729,76 +839,54 @@
                   {/if}
                 </div>
               {/if}
+            </div>
 
-              <!-- 操作 -->
-              <div class="flex gap-2 flex-wrap items-center mt-1">
-                {#if ch.status === 'pending' && isCurrent}
-                  <button class="btn btn-primary btn-sm" on:click={doGenerate} disabled={$taskRunning}>{$t('writing.btn.generate')}</button>
-                {/if}
-                {#if ch.status === 'review' && isCurrent}
-                  <button class="btn btn-success btn-sm" on:click={doConfirm} disabled={$taskRunning}>{$t('writing.btn.confirm')}</button>
-                {/if}
-                {#if hasContent && ch.status !== 'writing'}
-                  <button class="btn btn-outline btn-sm" on:click={() => showRevise = !showRevise} disabled={$taskRunning}>{$t('writing.btn.revise')}</button>
-                  <button class="btn btn-outline btn-sm" on:click={() => { showKnowledge = !showKnowledge; showRevise = true; if (!showKnowledge) selectedSettings = []; }} disabled={$taskRunning || savingKnowledge}>{$t('writing.knowledge.title')}</button>
-                  {#if hasPolishSkills}
-                    <button class="btn btn-outline btn-sm" on:click={doPolish} disabled={$taskRunning} title={$t('writing.btn.polish.tip')}>{$t('writing.btn.polish')}</button>
-                  {/if}
-                  <button class="btn btn-outline btn-sm" on:click={copyContent}>{$t('writing.btn.copy')}</button>
-                {/if}
-                <div class="flex-1"></div>
-                <div class="join">
-                  <button class="btn btn-ghost btn-xs join-item" on:click={prevChapter} disabled={$selectedChapter <= 0}>{$t('writing.btn.prev')}</button>
-                  <button class="btn btn-ghost btn-xs join-item" on:click={nextChapter} disabled={$selectedChapter >= chapters.length - 1}>{$t('writing.btn.next')}</button>
-                </div>
-              </div>
-
-              {#if showRevise}
-                <div class="bg-base-300 rounded-lg p-3 space-y-2">
-                    {#if showKnowledge}
-                      <fieldset class="border border-base-content/20 rounded-lg p-3 space-y-3" disabled={$taskRunning || savingKnowledge}>
-                        <legend>{$t('writing.knowledge.title')}</legend>
-                        <p class="text-sm">{$t('writing.knowledge.hint')}</p>
-                        <label class="block text-sm">{$t('config.wv.name')}<input class="input input-sm w-full" bind:value={knowledgeName} /></label>
-                        <label class="block text-sm">{$t('config.wv.description')}<textarea class="textarea w-full" rows="4" bind:value={knowledgeDescription}></textarea></label>
-                        <label class="block text-sm">{$t('config.wv.tags')}<input class="input input-sm w-full" bind:value={knowledgeTags} /></label>
-                        <div class="flex gap-2 flex-wrap">
-                          <button class="btn btn-outline btn-sm" on:click={() => saveKnowledge()} disabled={!knowledgeName.trim() || !knowledgeDescription.trim()}>{$t('common.save')}</button>
-                          <button class="btn btn-primary btn-sm" on:click={() => saveKnowledge(true)} disabled={!knowledgeName.trim() || !knowledgeDescription.trim()}>{$t('writing.knowledge.saveRevise')}</button>
-                        </div>
-                        <p class="text-sm">{$t('writing.knowledge.select')}</p>
-                        <div class="max-h-48 overflow-y-auto space-y-2">
-                          {#each ($settings?.worldview || []) as entry (entry.id)}
-                            <label class="flex items-start gap-2 text-sm"><input type="checkbox" class="checkbox checkbox-sm" value={entry.id} bind:group={selectedSettings} /><span>{entry.name}</span></label>
-                            {#if selectedSettings.includes(entry.id)}<p class="text-sm whitespace-pre-wrap pl-6">{entry.description}</p>{/if}
-                          {/each}
-                        </div>
-                      </fieldset>
-                    {/if}
-                  <textarea
-                    class="textarea textarea-sm w-full h-20 text-sm"
-                    bind:value={reviseFeedback}
-                    bind:this={reviseTextareaEl}
-                    placeholder={$t('writing.revise.placeholder')}
-                    disabled={$taskRunning}
-                  ></textarea>
-                  <div class="flex justify-between items-center gap-2 flex-wrap">
-                    <span class="text-xs text-base-content/65">
-                        {#if selectedSettings.length || !(isCurrent && ch.status === 'review')}
-                        {$t('writing.revise.hintTargeted')}
-                      {:else}
-                        {$t('writing.revise.hintCurrent')}
-                      {/if}
-                      <span class="ml-1 text-base-content/30">· {$t('writing.revise.quoteHint')}</span>
-                    </span>
-                    <div class="flex gap-2">
-                      <button class="btn btn-ghost btn-xs" on:click={() => { showRevise = false; reviseFeedback = ''; selectedSettings = []; showKnowledge = false; }} disabled={savingKnowledge}>{$t('common.cancel')}</button>
-                      <button class="btn btn-primary btn-xs" on:click={() => doRevise()} disabled={$taskRunning || savingKnowledge || (!reviseFeedback.trim() && !selectedSettings.length)}>{selectedSettings.length ? $t('writing.knowledge.revise') : $t('writing.revise.submit')}</button>
+            {#if showRevise}
+              <div class="sticky -bottom-3 sm:-bottom-5 z-10 bg-base-200 border-t border-base-content/15 p-3 rounded-b-box space-y-1.5">
+                {#if showKnowledge}
+                  <fieldset class="border border-base-content/20 rounded-lg p-3 space-y-3 bg-base-100" disabled={$taskRunning || savingKnowledge}>
+                    <legend class="px-1 text-xs font-semibold">{$t('writing.knowledge.title')}</legend>
+                    <p class="text-sm">{$t('writing.knowledge.hint')}</p>
+                    <label class="block text-sm">{$t('config.wv.name')}<input class="input input-sm w-full" bind:value={knowledgeName} /></label>
+                    <label class="block text-sm">{$t('config.wv.description')}<textarea class="textarea textarea-sm w-full" rows="3" bind:value={knowledgeDescription}></textarea></label>
+                    <label class="block text-sm">{$t('config.wv.tags')}<input class="input input-sm w-full" bind:value={knowledgeTags} /></label>
+                    <div class="flex gap-2 flex-wrap">
+                      <button class="btn btn-outline btn-sm" on:click={() => saveKnowledge()} disabled={!knowledgeName.trim() || !knowledgeDescription.trim()}>{$t('common.save')}</button>
+                      <button class="btn btn-primary btn-sm" on:click={() => saveKnowledge(true)} disabled={!knowledgeName.trim() || !knowledgeDescription.trim()}>{$t('writing.knowledge.saveRevise')}</button>
                     </div>
+                    <p class="text-sm">{$t('writing.knowledge.select')}</p>
+                    <div class="max-h-36 overflow-y-auto space-y-2">
+                      {#each ($settings?.worldview || []) as entry (entry.id)}
+                        <label class="flex items-start gap-2 text-sm"><input type="checkbox" class="checkbox checkbox-sm" value={entry.id} bind:group={selectedSettings} /><span>{entry.name}</span></label>
+                        {#if selectedSettings.includes(entry.id)}<p class="text-sm whitespace-pre-wrap pl-6">{entry.description}</p>{/if}
+                      {/each}
+                    </div>
+                  </fieldset>
+                {/if}
+                <textarea
+                  class="textarea textarea-sm w-full h-14 text-sm"
+                  bind:value={reviseFeedback}
+                  bind:this={reviseTextareaEl}
+                  placeholder={$t('writing.revise.placeholder')}
+                  title={$t('flow.pacingHint')}
+                  disabled={$taskRunning}
+                ></textarea>
+                <div class="flex justify-between items-center gap-2 flex-wrap">
+                  <span class="text-xs text-base-content/65" title={$t('flow.pacingHint')}>
+                    {#if selectedSettings.length || !(isCurrent && ch.status === 'review')}
+                      {$t('writing.revise.hintTargeted')}
+                    {:else}
+                      {$t('writing.revise.hintCurrent')}
+                    {/if}
+                    <span class="ml-1 text-base-content/45">· {$t('writing.revise.quoteHint')}</span>
+                  </span>
+                  <div class="flex gap-2">
+                    <button class="btn btn-ghost btn-xs" on:click={() => { showRevise = false; reviseFeedback = ''; selectedSettings = []; showKnowledge = false; }} disabled={savingKnowledge}>{$t('common.cancel')}</button>
+                    <button class="btn btn-primary btn-xs" on:click={() => doRevise()} disabled={$taskRunning || savingKnowledge || (!reviseFeedback.trim() && !selectedSettings.length)}>{selectedSettings.length ? $t('writing.knowledge.revise') : $t('writing.revise.submit')}</button>
                   </div>
                 </div>
-              {/if}
-            </div>
+              </div>
+            {/if}
           </div>
         {:else}
           <div class="text-center py-16 text-base-content/65 text-base">{$t('writing.emptySelection')}</div>

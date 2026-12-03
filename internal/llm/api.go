@@ -13,6 +13,7 @@ import (
 	"showmethestory/internal/sse"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type ChatRequest struct {
@@ -34,8 +35,19 @@ type tokenUsage struct {
 }
 
 type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	ImageURL string `json:"-"`
+	Role     string `json:"role"`
+	Content  string `json:"content"`
+}
+
+// MarshalJSON emits OpenAI content parts only for a vision request.
+func (m Message) MarshalJSON() ([]byte, error) {
+	type plain Message
+	if m.ImageURL == "" {
+		return json.Marshal(plain(m))
+	}
+	parts := []map[string]any{{"type": "text", "text": m.Content}, {"type": "image_url", "image_url": map[string]string{"url": m.ImageURL}}}
+	return json.Marshal(map[string]any{"role": m.Role, "content": parts})
 }
 
 type ChatResponse struct {
@@ -393,7 +405,9 @@ func RetryWaitTime(retry int) int {
 type streamDelta struct {
 	Choices []struct {
 		Delta struct {
-			Content string `json:"content"`
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+			Reasoning        string `json:"reasoning"`
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
@@ -487,6 +501,13 @@ func CallAPIStreamMessages(ctx context.Context, apiCfg *config.APIConfig, messag
 		if len(delta.Choices) > 0 {
 			if delta.Choices[0].FinishReason != "" {
 				finishReason = delta.Choices[0].FinishReason
+			}
+			reasoningChunk := delta.Choices[0].Delta.ReasoningContent
+			if reasoningChunk == "" {
+				reasoningChunk = delta.Choices[0].Delta.Reasoning
+			}
+			if reasoningChunk != "" && tracker != nil {
+				tracker.updateReasoning(utf8.RuneCountInString(reasoningChunk))
 			}
 			if delta.Choices[0].Delta.Content != "" {
 				chunk := delta.Choices[0].Delta.Content

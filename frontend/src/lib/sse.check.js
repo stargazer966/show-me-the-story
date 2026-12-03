@@ -24,8 +24,8 @@ const context = vm.createContext({
     close() {}
   },
 });
-for (const name of ['taskRunning', 'currentTaskName', 'taskTokenUsage', 'streamingContent',
-  'streamingChapterIdx', 'progress', 'settings', 'chatSessions', 'currentChatSession',
+for (const name of ['taskRunning', 'currentTaskName', 'taskTokenUsage', 'taskStage', 'taskActivity',
+  'streamingContent', 'streamingChapterIdx', 'progress', 'settings', 'chatSessions', 'currentChatSession',
   'logEntries', 'lastFailedTask']) {
   context[name] = { value: null, set(v) { this.value = v; }, update(fn) { this.value = fn(this.value); } };
 }
@@ -56,9 +56,15 @@ assert.equal(context.taskRunning.value, true);
 assert.equal(intervals.size, 1);
 
 // Polling also repairs a dropped end event without a disconnect.
+emit('task_stage', { key: 'stage.prose.drafting', args: ['1', '720'] });
+emit('task_activity', { llm_state: 'reasoning', call_count: 1 });
+assert.equal(context.taskStage.value.key, 'stage.prose.drafting');
+assert.equal(context.taskActivity.value.llm_state, 'reasoning');
 [...intervals.values()][0]();
 await reply(false);
 assert.equal(context.taskRunning.value, false);
+assert.equal(context.taskStage.value, null);
+assert.equal(context.taskActivity.value, null);
 
 // A slow older request must not overwrite a more recent snapshot.
 emit('open');
