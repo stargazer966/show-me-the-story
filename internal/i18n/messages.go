@@ -824,4 +824,48 @@ var messageCatalog = map[string]map[string]string{
 		LangZH: "进度已重置。",
 		LangEN: "Progress reset.",
 	},
+	"stage.prose.drafting": {
+		LangZH: "第 %s 章：正在撰写正文（目标约 %s 字）",
+		LangEN: "Ch. %s: Drafting prose (target ~%s words)",
+	},
+	"stage.prose.length_retry": {
+		LangZH: "第 %s 章：字数偏差，重新撰写（当前 %s 字，目标 %s–%s 字，第 %s 次）",
+		LangEN: "Ch. %s: Re-drafting for word count (%s vs %s–%s words, pass %s)",
+	},
+	"stage.prose.length_adjust": {
+		LangZH: "第 %s 章：正在调整篇幅（%s → %s–%s 字）",
+		LangEN: "Ch. %s: Adjusting length (%s → %s–%s words)",
+	},
+	"stage.prose.updating": {
+		LangZH: "第 %s 章：正在按新大纲更新变动段落",
+		LangEN: "Ch. %s: Updating changed paragraphs from outline",
+	},
+	"stage.prose.summarizing": {
+		LangZH: "第 %s 章：正在生成本章摘要",
+		LangEN: "Ch. %s: Summarizing chapter",
+	},
+	"stage.prose.factcheck": {
+		LangZH: "第 %s 章：正在核查前后文事实一致性",
+		LangEN: "Ch. %s: Checking continuity facts",
+	},
+	"stage.prose.memory": {
+		LangZH: "第 %s 章：正在更新伏笔与叙事记忆",
+		LangEN: "Ch. %s: Updating foreshadows & story memory",
+	},
+	"stage.desk.outline": {
+		LangZH: "第 %s 部分：正在将节拍扩写为章纲",
+		LangEN: "Part %s: Expanding beats into outline",
+	},
+	"stage.desk.revise_beat": {
+		LangZH: "第 %s 部分：正在修订第 %s 个节拍",
+		LangEN: "Part %s: Revising beat %s",
+	},
+	"stage.knowledge.sync": {
+		LangZH: "正在同步设定与事实记忆",
+		LangEN: "Syncing continuity facts & settings",
+	},
+	"stage.image.analyzing": {
+		LangZH: "正在分析图片中的角色与场景",
+		LangEN: "Analyzing image…",
+	},
 }

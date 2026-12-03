@@ -232,6 +232,10 @@ Output ONLY the full revised chapter prose.
 }
 
 func recoverChapterLengthBest(ctx context.Context, apiCfg *config.APIConfig, cfg *config.Config, bestContent string, minLen, maxLen, target int, bestScore int, revisionFeedback string, strict bool, logger *sse.LogBroadcaster) (string, error) {
+	return recoverChapterLengthBestForChapter(ctx, apiCfg, cfg, 0, bestContent, minLen, maxLen, target, bestScore, revisionFeedback, strict, logger)
+}
+
+func recoverChapterLengthBestForChapter(ctx context.Context, apiCfg *config.APIConfig, cfg *config.Config, chapterNum int, bestContent string, minLen, maxLen, target int, bestScore int, revisionFeedback string, strict bool, logger *sse.LogBroadcaster) (string, error) {
 	if bestContent == "" {
 		return "", fmt.Errorf("正文生成失败或被取消")
 	}
@@ -254,7 +258,11 @@ func recoverChapterLengthBest(ctx context.Context, apiCfg *config.APIConfig, cfg
 		return bestContent, nil
 	}
 	if logger != nil {
-		logger.WarnKey("log.chapter_length_adjust", actual, minLen, maxLen)
+		if chapterNum > 0 {
+			logger.StageKey("stage.prose.length_adjust", chapterNum, actual, minLen, maxLen)
+		} else {
+			logger.WarnKey("log.chapter_length_adjust", actual, minLen, maxLen)
+		}
 	}
 	adjusted, err := adjustChapterLength(ctx, apiCfg, cfg, bestContent, minLen, maxLen, revisionFeedback, logger)
 	if ctx.Err() != nil {
@@ -300,9 +308,13 @@ func generateChapterContentWithLengthControl(ctx context.Context, apiCfg *config
 	var bestContent string
 	bestScore := int(^uint(0) >> 1)
 
+	chapterNum := state.Chapters[idx].Num
 	for attempt := 0; attempt <= chapterGenMaxLengthAttempts; attempt++ {
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("任务已取消")
+		}
+		if attempt == 0 && logger != nil {
+			logger.StageKey("stage.prose.drafting", chapterNum, target)
 		}
 		constraints := mergeWritingConstraints(extraWritingConstraints, lengthFeedback)
 		content := generateChapterContentStreamWithRetryLog(ctx, apiCfg, cfg, state, idx, settings, constraints, logger)
@@ -316,12 +328,12 @@ func generateChapterContentWithLengthControl(ctx context.Context, apiCfg *config
 		}
 		if attempt < chapterGenMaxLengthAttempts {
 			if logger != nil {
-				logger.WarnKey("log.chapter_length_retry", actualLen, minLen, maxLen, attempt+1)
+				logger.StageKey("stage.prose.length_retry", chapterNum, actualLen, minLen, maxLen, attempt+1)
 			}
 			lengthFeedback = formatChapterLengthRetryFeedback(actualLen, minLen, maxLen, lang)
 			continue
 		}
 	}
 
-	return recoverChapterLengthBest(ctx, apiCfg, cfg, bestContent, minLen, maxLen, target, bestScore, strings.TrimSpace(deskWritingGuidance(state, state.Chapters[idx], state.Chapters[idx].DeskVersion, cfg.Language)), strictWordCount(cfg, SkillScopeChapterGenerate), logger)
+	return recoverChapterLengthBestForChapter(ctx, apiCfg, cfg, chapterNum, bestContent, minLen, maxLen, target, bestScore, strings.TrimSpace(deskWritingGuidance(state, state.Chapters[idx], state.Chapters[idx].DeskVersion, cfg.Language)), strictWordCount(cfg, SkillScopeChapterGenerate), logger)
 }

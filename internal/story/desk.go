@@ -78,9 +78,87 @@ func sameDeskDraft(a, b DeskDraft) bool {
 	return a.Title == b.Title && a.Beats == b.Beats && a.Focus == b.Focus && slices.Equal(a.Remarks, b.Remarks)
 }
 
+func chapterHasProse(ch ChapterState) bool {
+	return strings.TrimSpace(ch.Content) != "" || ch.WordCount > 0 || ch.Status != StatusPending
+}
+
+func renumberTrailingPendingChapters(p *Progress) bool {
+	changed := false
+	lastNonPending := -1
+	for i, ch := range p.Chapters {
+		if chapterHasProse(ch) {
+			lastNonPending = i
+		}
+	}
+	nextNum := 1
+	if lastNonPending >= 0 {
+		nextNum = p.Chapters[lastNonPending].Num + 1
+	}
+	for i := lastNonPending + 1; i < len(p.Chapters); i++ {
+		if p.Chapters[i].Num != nextNum {
+			p.Chapters[i].Num = nextNum
+			changed = true
+		}
+		nextNum++
+	}
+	if len(p.Chapters) == 0 {
+		if p.CurrentChapterIndex != 0 {
+			p.CurrentChapterIndex = 0
+			changed = true
+		}
+	} else if p.CurrentChapterIndex < 0 {
+		p.CurrentChapterIndex = 0
+		changed = true
+	} else if p.CurrentChapterIndex >= len(p.Chapters) {
+		p.CurrentChapterIndex = len(p.Chapters) - 1
+		changed = true
+	}
+	return changed
+}
+
+func removeUnstartedDeskChapter(p *Progress, partNumber int) bool {
+	kept := make([]ChapterState, 0, len(p.Chapters))
+	removed := false
+	for _, ch := range p.Chapters {
+		if ch.DeskPart == partNumber && !chapterHasProse(ch) {
+			removed = true
+			continue
+		}
+		kept = append(kept, ch)
+	}
+	if !removed {
+		return false
+	}
+	p.Chapters = kept
+	if partNumber >= 1 && partNumber <= len(p.Desk.Parts) {
+		p.Desk.Parts[partNumber-1].PreviouslyLinked = false
+	}
+	renumberTrailingPendingChapters(p)
+	return true
+}
+
+func pruneDeletedPendingChapters(p *Progress) bool {
+	kept := make([]ChapterState, 0, len(p.Chapters))
+	removed := false
+	for _, ch := range p.Chapters {
+		if ch.DeskPart > 0 && ch.DeskPart <= len(p.Desk.Parts) && p.Desk.Parts[ch.DeskPart-1].Deleted && !chapterHasProse(ch) {
+			p.Desk.Parts[ch.DeskPart-1].PreviouslyLinked = false
+			removed = true
+			continue
+		}
+		kept = append(kept, ch)
+	}
+	if !removed {
+		return false
+	}
+	p.Chapters = kept
+	renumberTrailingPendingChapters(p)
+	return true
+}
+
 // Populate missing links and preserve externally edited chapter outlines in history.
 func syncDesk(p *Progress) bool {
-	changed := false
+	changed := pruneDeletedPendingChapters(p)
 	for i := range p.Chapters {
 		ch := &p.Chapters[i]
 		if ch.Inherited {
@@ -200,6 +278,9 @@ var ErrDeskChanged = errors.New("The project changed. Reload the desk before sav
 
 func adoptDeskOutline(next *Progress, partNumber, version int) error {
 	part := &next.Desk.Parts[partNumber-1]
+	if part.Deleted {
+		return errors.New("Restore this chapter before using its outline")
+	}
 	if version < 1 || version > len(part.Versions) {
 		return errors.New("Outline unavailable")
 	}
@@ -214,14 +295,14 @@ func adoptDeskOutline(next *Progress, partNumber, version int) error {
 		for _, ch := range next.Chapters {
 			num = max(num, ch.Num+1)
 		}
-		// Reserve chapter slots for earlier parts so outlines can be generated out of order.
+		// Reserve chapter slots for earlier active parts so outlines can be generated out of order.
 		linked := make(map[int]bool, len(next.Chapters))
 		for _, ch := range next.Chapters {
 			linked[ch.DeskPart] = true
 		}
 		for n := 1; n <= partNumber; n++ {
 			previous := &next.Desk.Parts[n-1]
-			if linked[n] || n < partNumber && previous.PreviouslyLinked {
+			if linked[n] || n < partNumber && (previous.PreviouslyLinked || previous.Deleted) {
 				continue
 			}
 			next.Chapters = append(next.Chapters, ChapterState{Num: num, Title: previous.Title, Status: StatusPending, DeskPart: n})
@@ -281,7 +362,13 @@ func RunDesk(ctx context.Context, path string, state *Progress, cfg *config.Conf
 		}
 		switch req.Action {
 		case "delete":
+			for _, ch := range next.Chapters {
+				if ch.DeskPart == req.Part && chapterHasProse(ch) {
+					return nil, errors.New("This chapter already has prose in Writing. Delete its prose in Writing before deleting the outline.")
+				}
+			}
 			part.Deleted = true
+			removeUnstartedDeskChapter(&next, req.Part)
 			changed = true
 		case "restore":
 			if !part.Deleted {
@@ -434,7 +521,7 @@ func RunDesk(ctx context.Context, path string, state *Progress, cfg *config.Conf
 	}
 	view := ProgressView(&next)
 	result := map[string]any{"desk": next.Desk, "chapters": view.Chapters, "direction": next.LongTermDirection, "contexts": contexts, "setting_decisions": deskSettingDecisions(settings)}
-	if req.Action == "use" || req.Action == "generate" || req.Action == "manual_outline" {
+	if req.Action == "use" || req.Action == "generate" || req.Action == "manual_outline" || req.Action == "delete" || (req.Action == "open" && changed) {
 		result["progress"] = view
 	}
 	return result, nil

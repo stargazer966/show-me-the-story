@@ -167,9 +167,12 @@
 
   async function sendMessage() {
     if ($taskRunning) { addToast($t('chat.toast.taskRunning'), 'error'); return; }
-    if (!$currentChatSession) { addToast($t('chat.toast.needSession'), 'error'); return; }
     const msg = chatInput.trim();
     if (!msg) return;
+    if (!$currentChatSession) {
+      await createSession();
+      if (!$currentChatSession) return;
+    }
     chatInput = '';
     if (inputEl) inputEl.style.height = 'auto';
     autoScroll = true;
@@ -254,9 +257,6 @@
     <span class="text-sm text-base-content/65 truncate flex-1">
       {$currentChatSession?.title || $t('chat.session.placeholder')}
     </span>
-    {#if $taskRunning}
-      <button class="btn btn-error btn-xs gap-1" on:click={stopTask}>{$t('chat.session.stop')}</button>
-    {/if}
     <button class="btn btn-primary btn-xs" on:click={createSession} disabled={$taskRunning}>{$t('chat.session.new')}</button>
   </div>
 
@@ -439,18 +439,15 @@
   {/if}
 
   <!-- 输入区 -->
-  {#if $currentChatSession}
-    <div class="border-t border-base-content/10 p-2 flex gap-2 items-end shrink-0">
-      <textarea
-        bind:this={inputEl}
-        class="textarea textarea-sm flex-1 min-h-[38px] max-h-[120px] resize-none text-base leading-relaxed"
-        bind:value={chatInput}
-        placeholder={$taskRunning ? $t('chat.input.placeholderBusy') : $t('chat.input.placeholder')}
-        on:keydown={handleKeydown}
-        on:input={autoGrow}
-        disabled={$taskRunning}
-      ></textarea>
-      <button class="btn btn-primary btn-sm" on:click={sendMessage} disabled={$taskRunning || !chatInput.trim()}>{$t('chat.input.send')}</button>
-    </div>
-  {/if}
+  <div class="border-t border-base-content/10 p-2 flex gap-2 items-end shrink-0">
+    <textarea
+      bind:this={inputEl}
+      class="textarea textarea-sm flex-1 min-h-[38px] max-h-[120px] resize-none text-base leading-relaxed"
+      bind:value={chatInput}
+      placeholder={$taskRunning ? $t('chat.input.placeholderBusy') : $t('chat.input.placeholder')}
+      on:keydown={handleKeydown}
+      on:input={autoGrow}
+    ></textarea>
+    <button class="btn btn-primary btn-sm" on:click={sendMessage} disabled={$taskRunning || !chatInput.trim()}>{$t('chat.input.send')}</button>
+  </div>
 </div>

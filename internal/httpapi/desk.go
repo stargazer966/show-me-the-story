@@ -35,6 +35,11 @@ func (h *Handlers) storyDesk(w http.ResponseWriter, r *http.Request) {
 	defer stop()
 	if req.Action == "generate" {
 		h.logger.TaskStart("story_desk")
+		if req.Beat > 0 && req.Comment != "" {
+			h.logger.StageKey("stage.desk.revise_beat", req.Part, req.Beat)
+		} else {
+			h.logger.StageKey("stage.desk.outline", req.Part)
+		}
 	}
 	result, err := story.RunDesk(ctx, h.progressPath, h.state, h.cfg, h.settings, h.skills, h.apiCfg, req)
 	if req.Action == "generate" {

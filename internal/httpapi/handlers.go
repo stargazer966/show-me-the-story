@@ -222,6 +222,7 @@ func (h *Handlers) endTask() {
 		h.taskMu.Unlock()
 		if !h.skipKnowledgeSync && h.cfg != nil && h.state != nil && h.taskCtx != nil && h.taskCtx.Err() == nil && (h.forceKnowledgeSync || h.knowledgeAtStart != h.knowledgeVersion()) {
 			h.logger.TaskStart("knowledge_sync")
+			h.logger.StageKey("stage.knowledge.sync")
 			err := story.SyncPendingKnowledge(h.taskCtx, h.apiCfg, h.cfg, h.state, h.settings, h.progressPath, h.logger)
 			if err != nil {
 				h.logger.WarnKey("log.knowledge_failed", err)
@@ -1561,12 +1562,16 @@ func (h *Handlers) GetStatus(w http.ResponseWriter, r *http.Request) {
 		if task := h.logger.CurrentTask(); task != "" {
 			resp["current_task"] = task
 		}
+		if stage := h.logger.CurrentStage(); stage != nil {
+			resp["current_stage"] = stage
+		}
 		if h.taskTokens != nil {
 			prompt, completion := h.taskTokens.Snapshot()
 			resp["token_usage"] = map[string]int{
 				"prompt_tokens":     prompt,
 				"completion_tokens": completion,
 			}
+			resp["activity"] = h.taskTokens.ActivitySnapshot()
 		}
 	}
 	h.writeJSON(w, http.StatusOK, resp)

@@ -22,6 +22,9 @@ export const streamingContent = writable('');
 export const streamingChapterIdx = writable(-1);
 // 当前任务累计 token（提交/返回），由 SSE token_usage 更新
 export const taskTokenUsage = writable(null);
+// Live task sub-stage & LLM activity state (prefill / reasoning / generating)
+export const taskStage = writable(null);
+export const taskActivity = writable(null);
 // 自动确认模式（每章生成完成后自动确认并继续下一章）
 export const autoConfirm = writable(false);
 

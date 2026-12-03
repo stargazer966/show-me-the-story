@@ -1,11 +1,11 @@
 <script>
-  import { currentPage } from './lib/router.js';
-  import { progress, taskRunning, contextPage, toastStore, currentProject, projectLanguage, config, settings, chatSessions, currentChatSession } from './lib/stores.js';
+  import { currentPage, rememberPage } from './lib/router.js';
+  import { progress, taskRunning, contextPage, toastStore, currentProject, projectLanguage, config, settings, chatSessions, currentChatSession, currentTaskName, taskStage, taskActivity } from './lib/stores.js';
   import { connectSSE } from './lib/sse.js';
   import { api } from './lib/api.js';
   import { onMount, onDestroy } from 'svelte';
   import { t, uiLocale, setLocale } from './lib/i18n/index.js';
-  import TaskTokenBadge from './components/TaskTokenBadge.svelte';
+  import TaskStatus from './components/TaskStatus.svelte';
   import Projects from './pages/Projects.svelte';
   import History from './pages/History.svelte';
   import Config from './pages/Config.svelte';
@@ -79,10 +79,19 @@
   const latestReleaseURL = 'https://github.com/Nigh/show-me-the-story/releases/latest';
 
   $: $contextPage = $currentPage;
+  $: if ($currentProject && $currentPage) rememberPage($currentProject, $currentPage);
 
   onMount(async () => {
     restoreCurrentProject();
     connectSSE();
+    api('GET', '/api/status').then(s => {
+      if (s?.is_task_running) {
+        taskRunning.set(true);
+        if (s.current_stage) taskStage.set(s.current_stage);
+        if (s.activity) taskActivity.set(s.activity);
+        if (s.current_task) currentTaskName.set($t(`task.${s.current_task}`) || s.current_task);
+      }
+    }).catch(() => {});
     // Fetch app version
     try {
       const ver = await api('GET', '/api/version');
@@ -200,10 +209,7 @@
         </svg>
       </button>
     {/if}
-    <span class="app-brand text-base font-semibold whitespace-nowrap">{$t('app.title')}</span>
-    {#if appVersion}
-      <span class="badge badge-xs badge-ghost font-mono">{appVersion}</span>
-    {/if}
+    <span class="app-brand text-base font-semibold whitespace-nowrap" title={appVersion ? `${$t('app.title')} (${appVersion})` : $t('app.title')}>{$t('app.title')}</span>
     {#if hasUpdate}
       <a href={latestReleaseURL} target="_blank" rel="noopener" class="badge badge-xs badge-warning gap-0.5 no-underline">
         {$t('app.newVersion')}
@@ -211,9 +217,6 @@
     {/if}
     {#if $currentProject}
       <span class="app-project-title min-w-0 text-sm font-medium leading-snug">{$config?.story?.title?.trim() || $t('app.untitled')}</span>
-      <span class="badge badge-sm badge-outline uppercase max-sm:hidden" title={$t($projectLanguage === 'en' ? 'common.lang.en' : 'common.lang.zh')}>
-        {$projectLanguage === 'en' ? 'EN' : 'ZH'}
-      </span>
       <button
         class="btn btn-ghost btn-xs gap-1"
         on:click={backToProjects}
@@ -225,13 +228,7 @@
       {#if chapterStats}
         <span class="badge badge-sm badge-ghost max-md:hidden">{chapterStats}</span>
       {/if}
-      {#if $taskRunning}
-        <span class="badge badge-sm badge-warning gap-1">
-          <span class="loading loading-spinner loading-xs"></span>
-          {$t('app.aiThinking')}
-          <TaskTokenBadge className="badge badge-xs badge-warning font-mono border-0" />
-        </span>
-      {/if}
+      <TaskStatus compact={true} />
     {/if}
     <span class="flex-1"></span>
     <button
@@ -239,7 +236,7 @@
       on:click={toggleLocale}
       title={$t('app.uiLang.label')}
     >
-      {$uiLocale === 'en' ? $t('app.uiLang.en') : $t('app.uiLang.zh')}
+      {$t('app.uiLang.prefix', { lang: $uiLocale === 'en' ? $t('app.uiLang.en') : $t('app.uiLang.zh') })}
     </button>
     {#if $currentProject}
       <button bind:this={assistantButton} class="btn btn-outline btn-sm" on:click={()=>assistantVisible?closeAssistant():openAssistant()} aria-expanded={assistantVisible} aria-controls="writing-assistant">{$t(assistantVisible?'app.hideAssistant':'app.assistant')}</button>
@@ -294,12 +291,16 @@
 
       <!-- Center: page content -->
       <main class="workspace-main @container flex-[2] min-w-0 overflow-y-auto p-3 sm:p-5 xl:border-r xl:border-base-content/10">
+        {#key $currentProject}
+          <div class:hidden={$currentPage !== 'outline'}>
+            <Outline active={$currentPage === 'outline'} />
+          </div>
+          <div class:hidden={$currentPage !== 'writing'}>
+            <Writing />
+          </div>
+        {/key}
         {#if $currentPage === 'config'}
           <Config {sendToChat} />
-        {:else if $currentPage === 'outline'}
-          {#key $currentProject}<Outline />{/key}
-        {:else if $currentPage === 'writing'}
-          <Writing />
         {:else if $currentPage === 'history'}
           <History />
         {:else if $currentPage === 'proofread'}
@@ -317,14 +318,14 @@
 
       <!-- Right: Chat Panel -->
       <aside id="writing-assistant" class:drawer-open={assistantOpen} class:desktop-hidden={!assistantDesktop} class="assistant-panel flex-1 min-w-72 max-w-md bg-base-200 overflow-hidden" aria-label={$t('app.assistant')}>
-        <button class="btn btn-ghost btn-sm m-2 mb-0" on:click={closeAssistant}>{$t('app.hideAssistant')}</button>
+        <button class="btn btn-ghost btn-sm m-2 mb-0 xl:hidden" on:click={closeAssistant}>{$t('app.hideAssistant')}</button>
         <ChatPanel bind:this={chatPanel} contextPage={$currentPage} />
       </aside>
     </div>
   {/if}
 
   <!-- Toasts -->
-  <div class="fixed top-5 right-5 z-50 flex flex-col gap-2">
+  <div class="fixed bottom-5 right-5 z-50 flex flex-col gap-2">
     {#each $toastStore as t (t.id)}
       <div class="alert alert-sm {t.type === 'success' ? 'alert-success' : t.type === 'error' ? 'alert-error' : 'alert-info'} toast-enter  max-w-sm">
         <span>{t.msg}</span>

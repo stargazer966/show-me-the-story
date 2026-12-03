@@ -153,7 +153,7 @@ func TestDeskBeatGuidanceFlowsToWriting(t *testing.T) {
 	}
 }
 
-func TestDeskDeleteAndRestorePreserveDraftAndWriting(t *testing.T) {
+func TestDeskDeleteBlockedWhenProseExists(t *testing.T) {
 	draft := DeskDraft{Title: "Station", Beats: "Find the letter", Focus: "Build tension"}
 	version := DeskVersion{Source: draft, Lines: []string{"Mara finds the letter."}}
 	chapter := ChapterState{Num: 1, Title: draft.Title, DeskPart: 1, DeskVersion: 1, Outline: version.Lines[0], Content: "Mara saw her name.", Status: StatusAccepted}
@@ -167,32 +167,98 @@ func TestDeskDeleteAndRestorePreserveDraftAndWriting(t *testing.T) {
 	}
 	cfg := config.DefaultConfigForLang("en")
 	path := filepath.Join(t.TempDir(), "progress.json")
-	run := func(action string) error {
-		_, err := RunDesk(context.Background(), path, state, cfg, nil, nil, nil, DeskRequest{Action: action, Part: 1, Revision: state.Desk.Revision})
+	if _, err := RunDesk(context.Background(), path, state, cfg, nil, nil, nil, DeskRequest{Action: "delete", Part: 1, Revision: state.Desk.Revision}); err == nil {
+		t.Fatal("expected delete to be blocked when chapter has prose")
+	}
+	if state.Desk.Parts[0].Deleted || len(state.Chapters) != 1 || state.Chapters[0].Content != chapter.Content {
+		t.Fatal("blocked delete modified desk or chapter state")
+	}
+}
+
+func TestDeskDeleteEmptyProseRemovesWritingChapterAndRenumbers(t *testing.T) {
+	draft1 := DeskDraft{Title: "One", Beats: "First beat"}
+	draft2 := DeskDraft{Title: "Two", Beats: "Second beat"}
+	v1 := DeskVersion{Title: "One", Source: draft1, Lines: []string{"First outline."}}
+	v2 := DeskVersion{Title: "Two", Source: draft2, Lines: []string{"Second outline."}}
+	state := &Progress{
+		Phase: "writing",
+		Desk: StoryDesk{Parts: []DeskPart{
+			{PreviouslyLinked: true, DeskDraft: draft1, Versions: []DeskVersion{v1}},
+			{PreviouslyLinked: true, DeskDraft: draft2, Versions: []DeskVersion{v2}},
+		}},
+		Chapters: []ChapterState{
+			{Num: 1, Title: "One", DeskPart: 1, DeskVersion: 1, Outline: v1.Lines[0], Status: StatusPending},
+			{Num: 2, Title: "Two", DeskPart: 2, DeskVersion: 1, Outline: v2.Lines[0], Status: StatusPending},
+		},
+	}
+	cfg := config.DefaultConfigForLang("en")
+	path := filepath.Join(t.TempDir(), "progress.json")
+	run := func(action string, part int) error {
+		_, err := RunDesk(context.Background(), path, state, cfg, nil, nil, nil, DeskRequest{Action: action, Part: part, Revision: state.Desk.Revision})
 		return err
 	}
-	if err := run("delete"); err != nil {
+	if err := run("delete", 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := run("save"); err == nil {
+	if err := run("save", 1); err == nil {
 		t.Fatal("a deleted part accepted a draft edit")
-	}
-	if err := run("open"); err != nil {
-		t.Fatal(err)
 	}
 	persisted, err := LoadProgress(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	state = persisted
-	if !state.Desk.Parts[0].Deleted || state.Desk.Parts[1].Title != "Home" || state.Chapters[0].Content != chapter.Content || state.Chapters[0].DeskPart != 1 {
-		t.Fatal("deletion changed the linked Writing chapter or another part")
+	if !state.Desk.Parts[0].Deleted || state.Desk.Parts[0].PreviouslyLinked {
+		t.Fatal("deleted part state was not updated")
 	}
-	if err := run("restore"); err != nil {
+	if len(state.Chapters) != 1 || state.Chapters[0].Num != 1 || state.Chapters[0].DeskPart != 2 || state.Chapters[0].Title != "Two" {
+		t.Fatalf("expected chapter 2 to be renumbered to 1 without ghost chapter, got %+v", state.Chapters)
+	}
+	if err := run("restore", 1); err != nil {
 		t.Fatal(err)
 	}
 	part := state.Desk.Parts[0]
-	if part.Deleted || !sameDeskDraft(part.DeskDraft, draft) || !reflect.DeepEqual(part.Versions, []DeskVersion{version}) {
+	if part.Deleted || !sameDeskDraft(part.DeskDraft, draft1) || !reflect.DeepEqual(part.Versions, []DeskVersion{v1}) {
 		t.Fatal("restore did not recover the draft and outline")
+	}
+}
+
+func TestDeskAdoptSkipsDeletedPartsAndOpenPrunesGhostChapters(t *testing.T) {
+	v5 := DeskVersion{Title: "Fifth", Source: DeskDraft{Title: "Fifth", Beats: "Beat 5"}, Lines: []string{"Fifth outline."}}
+	state := &Progress{
+		Desk: StoryDesk{Parts: []DeskPart{
+			{Deleted: true, DeskDraft: DeskDraft{Title: "Ghost 1"}},
+			{Deleted: true, DeskDraft: DeskDraft{Title: "Ghost 2"}},
+			{DeskDraft: DeskDraft{Title: "Fifth", Beats: "Beat 5"}, Versions: []DeskVersion{v5}},
+		}},
+	}
+	if err := adoptDeskOutline(state, 3, 1); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Chapters) != 1 || state.Chapters[0].Num != 1 || state.Chapters[0].DeskPart != 3 {
+		t.Fatalf("expected only DeskPart 3 as Chapter 1, got %+v", state.Chapters)
+	}
+
+	// Simulate an existing project that already accumulated unstarted ghost chapters.
+	legacy := &Progress{
+		CurrentChapterIndex: 2,
+		Desk: StoryDesk{Parts: []DeskPart{
+			{Deleted: true, PreviouslyLinked: true, DeskDraft: DeskDraft{Title: "Old 1"}},
+			{Deleted: true, PreviouslyLinked: true, DeskDraft: DeskDraft{Title: "Old 2"}},
+			{PreviouslyLinked: true, DeskDraft: DeskDraft{Title: "Real"}, Versions: []DeskVersion{v5}},
+		}},
+		Chapters: []ChapterState{
+			{Num: 1, Title: "Old 1", DeskPart: 1, Status: StatusPending},
+			{Num: 2, Title: "Old 2", DeskPart: 2, Status: StatusPending},
+			{Num: 3, Title: "Real", DeskPart: 3, DeskVersion: 1, Outline: "Fifth outline.", Status: StatusPending},
+		},
+	}
+	cfg := config.DefaultConfigForLang("en")
+	path := filepath.Join(t.TempDir(), "progress.json")
+	if _, err := RunDesk(context.Background(), path, legacy, cfg, nil, nil, nil, DeskRequest{Action: "open"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(legacy.Chapters) != 1 || legacy.Chapters[0].Num != 1 || legacy.Chapters[0].DeskPart != 3 || legacy.CurrentChapterIndex != 0 {
+		t.Fatalf("expected open to prune ghost chapters and renumber, got chapters=%+v index=%d", legacy.Chapters, legacy.CurrentChapterIndex)
 	}
 }

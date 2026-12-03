@@ -25,13 +25,21 @@ type LogEntry struct {
 	Time    string   `json:"time"`
 }
 
+type StageInfo struct {
+	Key   string   `json:"key"`
+	Args  []string `json:"args,omitempty"`
+	Msg   string   `json:"msg"`
+	MsgEN string   `json:"msg_en"`
+}
+
 type LogBroadcaster struct {
 	mu      sync.RWMutex
 	clients map[chan SSEMessage]bool
 	closed  bool
 
 	taskMu sync.Mutex
-	tasks  []string // nested task names for GetStatus / UI hydrate after refresh
+	tasks  []string   // nested task names for GetStatus / UI hydrate after refresh
+	stage  *StageInfo // current sub-phase description for GetStatus / UI hydrate
 }
 
 func NewLogBroadcaster() *LogBroadcaster {
@@ -181,6 +189,7 @@ func (lb *LogBroadcaster) ProgressUpdate(data interface{}) {
 func (lb *LogBroadcaster) TaskStart(task string) {
 	lb.taskMu.Lock()
 	lb.tasks = append(lb.tasks, task)
+	lb.stage = nil
 	lb.taskMu.Unlock()
 	devlog.Log("task_start %s", task)
 	lb.Emit("task_start", map[string]string{"task": task})
@@ -194,9 +203,46 @@ func (lb *LogBroadcaster) TaskEnd(task string, success bool) {
 			break
 		}
 	}
+	if len(lb.tasks) == 0 {
+		lb.stage = nil
+	}
 	lb.taskMu.Unlock()
 	devlog.Log("task_end %s success=%v", task, success)
 	lb.Emit("task_end", map[string]interface{}{"task": task, "success": success})
+}
+
+// StageKey records the current human-readable sub-phase, emits a task_stage SSE event,
+// and logs it into the task step log.
+func (lb *LogBroadcaster) StageKey(key string, args ...any) {
+	if lb == nil || key == "" {
+		return
+	}
+	info := StageInfo{
+		Key:   key,
+		Args:  i18n.MsgArgs(args...),
+		Msg:   i18n.T(i18n.LangZH, key, args...),
+		MsgEN: i18n.T(i18n.LangEN, key, args...),
+	}
+	lb.taskMu.Lock()
+	lb.stage = &info
+	lb.taskMu.Unlock()
+	lb.Emit("task_stage", info)
+	lb.InfoKey(key, args...)
+}
+
+// CurrentStage returns a copy of the active sub-phase, or nil.
+func (lb *LogBroadcaster) CurrentStage() *StageInfo {
+	if lb == nil {
+		return nil
+	}
+	lb.taskMu.Lock()
+	defer lb.taskMu.Unlock()
+	if lb.stage == nil {
+		return nil
+	}
+	cp := *lb.stage
+	cp.Args = append([]string(nil), lb.stage.Args...)
+	return &cp
 }
 
 // CurrentTask returns the innermost running task name, or "".

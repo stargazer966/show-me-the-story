@@ -75,7 +75,7 @@ func TestVisionDraftUsesDedicatedModelAndLeavesRecordsUnsaved(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if r.Header.Get("Authorization") != "Bearer vision-test" || body.Model != "vision-test-model" || len(body.Messages) != 1 || len(body.Messages[0].Content) != 2 || !strings.Contains(body.Messages[0].Content[0].Text, "bottom-right") || !strings.HasPrefix(body.Messages[0].Content[1].ImageURL.URL, "data:image/png;base64,") {
+		if r.Header.Get("Authorization") != "Bearer vision-test" || body.Model != "vision-test-model" || len(body.Messages) != 1 || len(body.Messages[0].Content) != 2 || !strings.Contains(body.Messages[0].Content[0].Text, "single image") || !strings.HasPrefix(body.Messages[0].Content[1].ImageURL.URL, "data:image/png;base64,") {
 			t.Error("wrong vision request")
 			return
 		}
@@ -96,7 +96,7 @@ func TestVisionDraftUsesDedicatedModelAndLeavesRecordsUnsaved(t *testing.T) {
 	mp := multipart.NewWriter(&form)
 	file, _ := mp.CreateFormFile("image", "sheet.png")
 	file.Write([]byte("\x89PNG\r\n\x1a\n"))
-	mp.WriteField("panel", "bottom-right")
+	mp.WriteField("mode", "both")
 	mp.Close()
 	req := httptest.NewRequest("POST", "/api/image-draft", &form)
 	req.Header.Set("Content-Type", mp.FormDataContentType())

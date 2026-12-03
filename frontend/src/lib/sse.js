@@ -1,5 +1,5 @@
 import { get } from 'svelte/store';
-import { addLog, addToast, config, progress, skills, taskRunning, streamingContent, streamingChapterIdx, taskTokenUsage, currentChatSession, settings, chatSessions, lastFailedTask, currentTaskName, logEntries, postprocess, foreshadowSuggestions, foreshadowShowSuggestions, outlineCharacterSuggestions, outlineCharacterShowSuggestions, pendingConfigChanges, showConfigChangePanel, storageError } from './stores.js';
+import { addLog, addToast, config, progress, skills, taskRunning, streamingContent, streamingChapterIdx, taskTokenUsage, taskStage, taskActivity, currentChatSession, settings, chatSessions, lastFailedTask, currentTaskName, logEntries, postprocess, foreshadowSuggestions, foreshadowShowSuggestions, outlineCharacterSuggestions, outlineCharacterShowSuggestions, pendingConfigChanges, showConfigChangePanel, storageError } from './stores.js';
 import { api } from './api.js';
 import { getLocale, translate, formatLogEntry, formatToolResult } from './i18n/index.js';
 import { TOKEN_POLL_INTERVAL_MS } from './tokenPoll.js';
@@ -99,6 +99,8 @@ async function syncTaskFromStatus() {
     if (s?.is_task_running) {
       taskRunning.set(true);
       if (s.token_usage) taskTokenUsage.set(s.token_usage);
+      if (s.current_stage) taskStage.set(s.current_stage);
+      if (s.activity) taskActivity.set(s.activity);
       if (s.current_task) {
         currentTaskName.set(translate(`task.${s.current_task}`) || s.current_task);
       }
@@ -108,6 +110,8 @@ async function syncTaskFromStatus() {
       taskRunning.set(false);
       currentTaskName.set(null);
       taskTokenUsage.set(null);
+      taskStage.set(null);
+      taskActivity.set(null);
       resetContentStream(-1);
       clearChatBuf();
       stopTokenPoll();
@@ -158,10 +162,29 @@ export function connectSSE() {
     resetContentStream(-1);
     clearChatBuf();
     taskTokenUsage.set(null);
+    taskStage.set(null);
+    taskActivity.set({
+      llm_state: 'idle',
+      started_at_ms: Date.now(),
+      last_activity_ms: Date.now(),
+      call_count: 0,
+      output_chars: 0,
+      reasoning_chars: 0,
+    });
     currentTaskName.set(taskLabel(d.task));
     logEntries.set([]);
     lastFailedTask.set(null);
     startTokenPoll();
+  });
+
+  eventSource.addEventListener('task_stage', e => {
+    const d = JSON.parse(e.data);
+    taskStage.set(d);
+  });
+
+  eventSource.addEventListener('task_activity', e => {
+    const d = JSON.parse(e.data);
+    taskActivity.set(d);
   });
 
   eventSource.addEventListener('task_end', e => {

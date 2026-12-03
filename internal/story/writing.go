@@ -170,7 +170,6 @@ func GenerateChapterAction(ctx context.Context, apiCfg *config.APIConfig, cfg *c
 		if ctx.Err() != nil {
 			return fmt.Errorf("任务已取消")
 		}
-		logger.StepInfo(2, 6, "正在构思并撰写正文...")
 		content, err := generateChapterContentWithLengthControl(ctx, apiCfg, cfg, state, i, settings, extraConstraints, logger)
 		if err != nil {
 			return err
@@ -183,7 +182,7 @@ func GenerateChapterAction(ctx context.Context, apiCfg *config.APIConfig, cfg *c
 		ch.Content = content
 		logger.InfoKey("log.prose_done", prose.CountProseUnits(content))
 
-		logger.StepInfo(3, 6, "正在提炼本章摘要...")
+		logger.StageKey("stage.prose.summarizing", ch.Num)
 		summary := generateChapterSummaryWithRetryLog(ctx, apiCfg, cfg, content, logger)
 		if summary == "" {
 			return fmt.Errorf("摘要提炼失败或被取消")
@@ -191,7 +190,7 @@ func GenerateChapterAction(ctx context.Context, apiCfg *config.APIConfig, cfg *c
 		ch.Summary = summary
 		logger.InfoKey("log.summary_done")
 
-		logger.StepInfo(4, 6, "正在对本章进行事实核查...")
+		logger.StageKey("stage.prose.factcheck", ch.Num)
 		historySummary := buildHistorySummary(state, i)
 		factCheckResult := generateChapterFactCheckWithRetryLog(factCtx, apiCfg, cfg, state, i, content, historySummary, logger)
 
@@ -254,11 +253,11 @@ func GenerateChapterAction(ctx context.Context, apiCfg *config.APIConfig, cfg *c
 	state.PendingWritingConflict = nil
 
 	if len(state.Foreshadows) > 0 {
-		logger.StepInfo(5, 6, "正在更新伏笔状态...")
+		logger.StageKey("stage.prose.memory", ch.Num)
 		syncForeshadowsAfterChapter(ctx, apiCfg, cfg, state, i, progressPath, logger)
 	}
 
-	logger.StepInfo(6, 6, "正在维护叙事记忆...")
+	logger.StageKey("stage.prose.memory", ch.Num)
 	syncMemoryAfterChapter(ctx, apiCfg, cfg, state, i, progressPath, logger)
 	// Memory sync commits a copied chapter slice, so refresh the chapter reference.
 	ch = &state.Chapters[i]
@@ -371,14 +370,14 @@ func ReviseChapterAction(ctx context.Context, apiCfg *config.APIConfig, cfg *con
 
 	logger.InfoKey("log.chapter_modifying", ch.Num, ch.Title)
 
-	logger.StepInfo(1, 3, "正在根据意见修订正文...")
+	logger.StageKey("stage.prose.updating", ch.Num)
 	revisedContent, err := reviseChapterContentStream(ctx, apiCfg, cfg, state, chapterIdx, feedback, settings, logger)
 	if err != nil {
 		return fmt.Errorf("修改章节失败: %w", err)
 	}
 	logger.InfoKey("log.prose_revised", prose.CountProseUnits(revisedContent))
 
-	logger.StepInfo(2, 3, "重新提炼摘要...")
+	logger.StageKey("stage.prose.summarizing", ch.Num)
 	summary := generateChapterSummaryWithRetryLog(ctx, apiCfg, cfg, revisedContent, logger)
 	if summary == "" {
 		return fmt.Errorf("摘要提炼失败或被取消")
@@ -438,14 +437,14 @@ func ReviseSpecificChapterAction(ctx context.Context, apiCfg *config.APIConfig, 
 
 	logger.InfoKey("log.chapter_specific_revising_long", ch.Num, ch.Title)
 
-	logger.StepInfo(1, 2, "正在根据意见修订正文...")
+	logger.StageKey("stage.prose.updating", ch.Num)
 	revisedContent, err := reviseChapterContentStream(ctx, apiCfg, cfg, state, chapterIdx, feedback, settings, logger)
 	if err != nil {
 		return fmt.Errorf("修订章节失败: %w", err)
 	}
 	logger.InfoKey("log.prose_specific_revised", prose.CountProseUnits(revisedContent))
 
-	logger.StepInfo(2, 2, "重新提炼摘要...")
+	logger.StageKey("stage.prose.summarizing", ch.Num)
 	summary := generateChapterSummaryWithRetryLog(ctx, apiCfg, cfg, revisedContent, logger)
 	if summary == "" {
 		return fmt.Errorf("摘要提炼失败或被取消")
@@ -884,7 +883,7 @@ func reviseChapterContentStream(ctx context.Context, apiCfg *config.APIConfig, c
 	}
 	content = stripChapterMetaProse(content, lang)
 	if strictWordCount(cfg, SkillScopeChapterRevise) {
-		return recoverChapterLengthBest(ctx, apiCfg, cfg, content, lo, hi, target, proseLengthScore(prose.CountProseUnits(content), lo, hi, target), userFeedback, true, logger)
+		return recoverChapterLengthBestForChapter(ctx, apiCfg, cfg, state.Chapters[chapterIdx].Num, content, lo, hi, target, proseLengthScore(prose.CountProseUnits(content), lo, hi, target), userFeedback, true, logger)
 	}
 	return content, nil
 }

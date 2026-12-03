@@ -30,6 +30,9 @@ func DraftProseCandidate(ctx context.Context, model *config.APIConfig, cfg *conf
 		if ch.DeskProseVersion < 1 || ch.DeskProseVersion > len(versions) {
 			return ch, errors.New("The source outline for this prose is unavailable")
 		}
+		if logger != nil {
+			logger.StageKey("stage.prose.updating", ch.Num)
+		}
 		ch.Blocks = append([]Block(nil), ch.Blocks...)
 		SyncChapterBlocks(&ch)
 		refs, _ := retrieveSettings(settings, ch.Outline, settingsContextRunes)
@@ -61,6 +64,9 @@ func DraftProseCandidate(ctx context.Context, model *config.APIConfig, cfg *conf
 	}
 	if strings.TrimSpace(ch.Content) == "" {
 		return ch, errors.New("The model returned empty prose")
+	}
+	if logger != nil {
+		logger.StageKey("stage.prose.summarizing", ch.Num)
 	}
 	summary, err := generateChapterSummary(ctx, model, cfg, ch.Content)
 	if err != nil {

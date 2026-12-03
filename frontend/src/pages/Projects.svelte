@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { api, apiFetch } from '../lib/api.js';
   import { currentProject, projects, addToast, showConfirm, taskRunning, progress, config, settings, chatSessions, currentChatSession, projectLanguage, selectedChapter } from '../lib/stores.js';
+  import { landingPage, navigate } from '../lib/router.js';
   import { t, setLocale } from '../lib/i18n/index.js';
 
   let newProjectName = '';
@@ -98,7 +99,11 @@
       selectedChapter.set(-1);
       currentProject.set(name);
       // Reload all project data
-      try { progress.set(await api('GET', '/api/progress')); } catch (e) {}
+      let loadedProgress = null;
+      try {
+        loadedProgress = await api('GET', '/api/progress');
+        progress.set(loadedProgress);
+      } catch (e) {}
       try {
         const cfg = await api('GET', '/api/config');
         config.set(cfg);
@@ -110,6 +115,7 @@
       try { settings.set(await api('GET', '/api/settings')); } catch (e) {}
       try { chatSessions.set(await api('GET', '/api/chat/sessions')); } catch (e) {}
       currentChatSession.set(null);
+      navigate(landingPage(name, loadedProgress));
       addToast($t('projects.toast.switched', { name }), 'success');
     } catch (e) {
       addToast(e.message, 'error');
@@ -206,7 +212,15 @@
   {:else}
     <ul class="project-list rounded-box bg-base-100 border border-base-content/10 divide-y divide-base-content/10">
       {#each orderedProjects as p (p.name)}
-        <li class="project-row">
+        <!-- svelte-ignore a11y-click-events-have-key-events -->
+        <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
+        <li
+          class="project-row cursor-pointer hover:bg-base-200/60 transition-colors"
+          on:click={event => {
+            if (event.target.closest('.project-actions, button, a, summary')) return;
+            selectProject(p.name);
+          }}
+        >
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
               <h2 class="font-semibold break-words min-w-0">{p.name}</h2>

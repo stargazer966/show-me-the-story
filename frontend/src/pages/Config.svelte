@@ -493,42 +493,71 @@
     <section class="space-y-3 min-w-0">
   {#if section==='models'}
     <div class="card bg-base-200">
-      <div class="card-body p-4 gap-2">
+      <div class="card-body p-4 gap-3">
         <h3 class="card-title text-base">{$t('config.api.title')}</h3>
-        <details class="border-b border-base-300 pb-2"><summary class="cursor-pointer">{$t('wf.vision')}</summary><div class="grid gap-2 mt-2"><label>Endpoint <input class="input w-full" bind:value={localApiCfg.vision_url} placeholder="http://localhost:8080/v1"/></label><label>{$t('config.api.model')} <input class="input w-full" bind:value={localApiCfg.vision_model}/></label><label>API key <input class="input w-full" type="password" bind:value={localApiCfg.vision_key}/></label></div></details>
-        <h4 class="font-semibold">{$t('desk.textModel')}</h4><div class="grid grid-cols-2 gap-x-3 gap-y-1.5">
-          <div class="col-span-2">
-            <span class="text-xs text-base-content/65 mb-0.5 block">{$t('config.api.baseUrl')}</span>
-            <input type="text" class="input input-sm w-full" bind:value={localApiCfg.base_url} placeholder="https://api.openai.com/v1" disabled={$taskRunning || testingApi} />
-          </div>
-          <div>
-            <span class="text-xs text-base-content/65 mb-0.5 block">{$t('config.api.model')}</span>
-            <input type="text" class="input input-sm w-full" bind:value={localApiCfg.model} placeholder="gpt-4" disabled={$taskRunning || testingApi} />
-          </div>
-          <div class="col-span-2">
-            <span class="text-xs text-base-content/65 mb-0.5 block">{$t('config.api.key')}</span>
-            <input type="password" class="input input-sm w-full" bind:value={localApiCfg.api_key} placeholder="sk-..." disabled={$taskRunning || testingApi} />
+
+        <div class="space-y-2">
+          <h4 class="text-sm font-semibold">{$t('desk.textModel')}</h4>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2">
+            <div class="sm:col-span-2">
+              <span class="text-xs text-base-content/65 mb-0.5 block">{$t('config.api.baseUrl')}</span>
+              <input type="text" class="input input-sm w-full" bind:value={localApiCfg.base_url} placeholder="https://api.openai.com/v1" disabled={$taskRunning || testingApi} />
+            </div>
+            <div>
+              <span class="text-xs text-base-content/65 mb-0.5 block">{$t('config.api.model')}</span>
+              <input type="text" class="input input-sm w-full" bind:value={localApiCfg.model} placeholder="gpt-4" disabled={$taskRunning || testingApi} />
+            </div>
+            <div>
+              <span class="text-xs text-base-content/65 mb-0.5 block">{$t('config.api.key')}</span>
+              <input type="password" class="input input-sm w-full" bind:value={localApiCfg.api_key} placeholder="sk-..." disabled={$taskRunning || testingApi} />
+            </div>
           </div>
         </div>
-        <details><summary>{$t('desk.advanced')}</summary>            <label class="label cursor-pointer justify-start gap-2 py-1 px-0 min-h-0">
+
+        <div class="border-t border-base-content/10 pt-3 space-y-2">
+          <h4 class="text-sm font-semibold">{$t('wf.vision')}</h4>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2">
+            <div class="sm:col-span-2">
+              <span class="text-xs text-base-content/65 mb-0.5 block">Endpoint</span>
+              <input type="text" class="input input-sm w-full" bind:value={localApiCfg.vision_url} placeholder="http://localhost:8080/v1" disabled={$taskRunning || testingApi} />
+            </div>
+            <div>
+              <span class="text-xs text-base-content/65 mb-0.5 block">{$t('config.api.model')}</span>
+              <input type="text" class="input input-sm w-full" bind:value={localApiCfg.vision_model} disabled={$taskRunning || testingApi} />
+            </div>
+            <div>
+              <span class="text-xs text-base-content/65 mb-0.5 block">{$t('config.api.key')}</span>
+              <input type="password" class="input input-sm w-full" bind:value={localApiCfg.vision_key} disabled={$taskRunning || testingApi} />
+            </div>
+          </div>
+        </div>
+
+        <div class="border-t border-base-content/10 pt-3 space-y-2">
+          <h4 class="text-sm font-semibold">{$t('desk.advanced')}</h4>
+          <div>
+            <label class="label cursor-pointer justify-start gap-2 py-1 px-0 min-h-0">
               <input type="checkbox" class="toggle toggle-xs" bind:checked={localApiCfg.url_strict} disabled={$taskRunning || testingApi} />
-              <span class="text-xs text-base-content/60">{$t('config.api.urlStrict')}</span>
+              <span class="text-xs text-base-content/75">{$t('config.api.urlStrict')}</span>
             </label>
-            <p class="text-xs text-base-content/45 mb-1">{$t('config.api.urlStrictHint')}</p>
+            <p class="text-xs text-base-content/55">{$t('config.api.urlStrictHint')}</p>
             {#if resolvedChatURL}
-              <p class="text-xs text-base-content/65 break-all">
+              <p class="text-xs text-base-content/65 break-all mt-1">
                 {$t('config.api.resolvedUrl')}: <code class="font-mono text-primary/80">{resolvedChatURL}</code>
               </p>
             {/if}
-          <div>
-            <span class="text-xs text-base-content/65 mb-0.5 block">{$t('config.api.timeout')}</span>
-            <input type="number" class="input input-sm w-full" bind:value={localApiCfg.http_timeout_seconds} disabled={$taskRunning || testingApi} />
           </div>
-          <div>
-            <span class="text-xs text-base-content/65 mb-0.5 block">{$t('config.api.maxTokens')}</span>
-            <input type="number" class="input input-sm w-full" bind:value={localApiCfg.max_tokens} placeholder="{$t('config.api.maxTokens.placeholder')}" disabled={$taskRunning || testingApi} title={$t('config.api.maxTokens.tooltip')} />
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2">
+            <div>
+              <span class="text-xs text-base-content/65 mb-0.5 block">{$t('config.api.timeout')}</span>
+              <input type="number" class="input input-sm w-full" bind:value={localApiCfg.http_timeout_seconds} disabled={$taskRunning || testingApi} />
+            </div>
+            <div>
+              <span class="text-xs text-base-content/65 mb-0.5 block">{$t('config.api.maxTokens')}</span>
+              <input type="number" class="input input-sm w-full" bind:value={localApiCfg.max_tokens} placeholder="{$t('config.api.maxTokens.placeholder')}" disabled={$taskRunning || testingApi} title={$t('config.api.maxTokens.tooltip')} />
+            </div>
           </div>
-</details>
+        </div>
+
         {#if $apiTestResult}
           <div class="text-xs rounded-md border px-2.5 py-1.5 {$apiTestResult.ok ? 'border-success/40 bg-success/10 text-success' : 'border-error/40 bg-error/10 text-error'}">
             {#if $apiTestResult.ok}
@@ -538,7 +567,7 @@
             {/if}
           </div>
         {/if}
-        <div class="flex justify-end gap-2">
+        <div class="flex justify-end gap-2 pt-1">
           <button class="btn btn-xs {$apiTestResult ? ($apiTestResult.ok ? 'btn-success btn-outline' : 'btn-error btn-outline') : 'btn-outline border-base-content/35 hover:border-primary hover:bg-primary hover:text-primary-content'}" on:click={testAPIConfig} disabled={$taskRunning || testingApi}>
             {#if testingApi}
               <span class="loading loading-spinner loading-xs"></span>{$t('config.api.testing')}
